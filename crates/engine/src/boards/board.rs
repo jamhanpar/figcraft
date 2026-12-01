@@ -25,6 +25,7 @@ mod code;
 mod connectors;
 mod derived;
 mod edit;
+mod ink;
 mod items;
 mod mindmap;
 mod reshape;
@@ -114,6 +115,27 @@ pub const INK_COLORS: [(&str, Color); 8] = [
 pub const INK_WEIGHTS: std::ops::RangeInclusive<f64> = 0.1..=100.0;
 /// How far the eraser reaches around the pointer (screen pixels).
 pub const ERASER_PX: f64 = 8.0;
+/// The point eraser's sizes (`tool.eraser {size}`): name and how far it reaches around the pointer
+/// (screen pixels).
+pub const ERASER_SIZES: [(&str, f64); 3] = [("small", 4.0), ("medium", 10.0), ("large", 20.0)];
+
+/// What the Eraser takes (#2641): every stroke it touches, whole, or only the part of a stroke
+/// under it, cutting the stroke there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EraserMode {
+    #[default]
+    Stroke,
+    Point,
+}
+
+impl EraserMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            EraserMode::Stroke => "stroke",
+            EraserMode::Point => "point",
+        }
+    }
+}
 /// The text sizes the contextual bar offers.
 pub const TEXT_SIZES: [(&str, f64); 4] = [("S", 12.0), ("M", 16.0), ("L", 24.0), ("XL", 36.0)];
 /// The text sizes a sticky's menu offers (FigJam's, measured 2026-11-12): name and size.
@@ -133,6 +155,27 @@ pub struct BoardTool {
     pub highlighter: Color,
     pub marker_weight: f64,
     pub highlighter_weight: f64,
+    /// What the Eraser takes, and how far the point eraser reaches (screen pixels).
+    pub eraser: EraserMode,
+    pub eraser_size: f64,
+}
+
+impl BoardTool {
+    /// How far the Eraser reaches around the pointer (screen pixels).
+    pub fn eraser_reach(&self) -> f64 {
+        match self.eraser {
+            EraserMode::Stroke => ERASER_PX,
+            EraserMode::Point => self.eraser_size,
+        }
+    }
+}
+
+impl BoardTool {
+    /// A board ink tool's current colour, stroke width and opacity.
+    pub fn ink_style(&self, highlighter: bool) -> (Color, f64, f32) {
+        let opacity = if highlighter { HIGHLIGHTER.1 } else { MARKER.1 };
+        if highlighter { (self.highlighter, self.highlighter_weight, opacity) } else { (self.marker, self.marker_weight, opacity) }
+    }
 }
 
 impl Default for BoardTool {
@@ -148,6 +191,8 @@ impl Default for BoardTool {
             highlighter: Color::from_rgb8_const(0xFF, 0xD2, 0x1F),
             marker_weight: MARKER.0,
             highlighter_weight: HIGHLIGHTER.0,
+            eraser: EraserMode::Stroke,
+            eraser_size: ERASER_SIZES[1].1,
         }
     }
 }
@@ -171,7 +216,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "board.addConnected",
             "Add connected shape",
-            "{id? (a sticky or shape; default the selected or edited one), side?: right|below|left|above (default right), at? ([x, y] on the page: the next one's centre, anywhere, instead of its place on that side; the connector then leaves by `side` and arrives by the side facing it), edit? (start typing in it; default false)} → {id, text, connector}  the next one of the same kind, size and colour on that side, joined by a connector",
+            "{id? (a sticky or shape; default the selected or edited one), side?: right|below|left|above (default right), at? ([x, y] on the page: the next one's centre, anywhere, instead of its place on that side; the connector then leaves by `side` and arrives by the side facing it), shape? (sticky or a board.shape kind: what the next one is; default the same kind as this one; a shape after a shape keeps its size), edit? (start typing in it; default false)} → {id, text, connector}  the next one of the same kind, size and colour on that side, joined by a connector",
             true,
             add_connected
         ),
@@ -307,7 +352,20 @@ pub fn specs() -> Vec<CommandSpec> {
             false,
             tool_ink
         ),
-        spec!("tool.eraser", "Eraser", "{} (drag over marker and highlighter strokes to remove them)", false, |s, _| board_tool(s, ToolId::Eraser)),
+        spec!(
+            "tool.inkLasso",
+            "Lasso select",
+            "{} (draw a loop around marker and highlighter strokes to select them: they then move, take a colour, resize or go together; Shift adds to the selection)",
+            false,
+            |s, _| board_tool(s, ToolId::InkLasso)
+        ),
+        spec!(
+            "tool.eraser",
+            "Eraser",
+            "{mode? (stroke: drag over marker and highlighter strokes to remove them whole; point: remove only the part of a stroke under it, cutting it there), size? (the point eraser's: small|medium|large)} → {tool, mode, size}  the Eraser, and its mode and size (kept for the session)",
+            false,
+            tool_eraser
+        ),
         spec!("tool.stamp", "Stamp", "{stamp?} (a click places the stamp)", false, |s, p| {
             if let Some(v) = string(p, "stamp") {
                 s.tool.board.stamp = stamp_of("tool.stamp", &v)?;
@@ -339,6 +397,33 @@ pub(crate) fn refuse_on_board(s: &Session, cmd: &str) -> Result<()> {
 fn board_tool(s: &mut Session, t: ToolId) -> Result<Value> {
     require(s, &format!("tool.{}", t.id()))?;
     crate::cmd::view::tool(s, t)
+}
+
+/// `tool.eraser`: the Eraser, with its mode and size when given.
+fn tool_eraser(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "tool.eraser";
+    let mode = match string(p, "mode").as_deref() {
+        None => None,
+        Some("stroke") => Some(EraserMode::Stroke),
+        Some("point") => Some(EraserMode::Point),
+        Some(other) => return Err(bad(cmd, format!("`mode` is stroke or point, not `{other}`"))),
+    };
+    let size = match string(p, "size") {
+        None => None,
+        Some(v) => Some(
+            ERASER_SIZES
+                .iter()
+                .find(|(n, _)| *n == v)
+                .map(|(_, r)| *r)
+                .ok_or_else(|| bad(cmd, format!("`size` is small, medium or large, not `{v}`")))?,
+        ),
+    };
+    board_tool(s, ToolId::Eraser)?;
+    let b = &mut s.tool.board;
+    b.eraser = mode.unwrap_or(b.eraser);
+    b.eraser_size = size.unwrap_or(b.eraser_size);
+    let name = ERASER_SIZES.iter().find(|(_, r)| *r == b.eraser_size).map_or("medium", |(n, _)| *n);
+    Ok(json!({"tool": ToolId::Eraser.id(), "mode": b.eraser.id(), "size": name}))
 }
 
 /// `weight`: an ink stroke's weight, in [`INK_WEIGHTS`].
