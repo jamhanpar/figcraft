@@ -2,7 +2,7 @@ use super::{Arc, CanvasState, Done, FigApp, Job, NodeId, Worker};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct JobKey {
-    doc: usize,
+    pub(super) doc: usize,
     page: NodeId,
     origin: (i64, i64),
     scale: i64,
@@ -16,6 +16,7 @@ pub(super) struct JobKey {
     fonts: u64,
     proof: bool,
     dots: Option<figcraft_render::Dots>,
+    dark_sections: bool,
     pub(super) highlighter_generation: Option<u64>,
 }
 
@@ -59,9 +60,23 @@ pub(super) fn request_render(
     ppp: f32,
     max_texture_side: u32,
     dots: Option<figcraft_render::Dots>,
+    preview: Option<Arc<figcraft_doc::Document>>,
 ) {
+    // Redraw layers while dragging off: a move shows the document it started from, so only the
+    // selection outline follows the pointer and nothing is rendered until the drag ends.
+    let held = if app.session.prefs.live_drag || preview.is_some() {
+        None
+    } else {
+        app.session.ds().ok().and_then(crate::selection_cache::moved).map(|(base, _)| base)
+    };
     // A dragged layer drawn as a sprite: the render is of the document the drag started from, without it.
-    let sprite = super::drag_sprite::sync(app, ctx, ppp, max_texture_side);
+    // Motion's preview draws every layer at the playhead, the dragged ones too, so it takes no sprite.
+    let sprite = if preview.is_some() || held.is_some() {
+        app.canvas.sprite = None;
+        None
+    } else {
+        super::drag_sprite::sync(app, ctx, ppp, max_texture_side)
+    };
     let Ok(ds) = app.session.ds() else { return };
     let rect = app.canvas.rect;
     let (mut ox, mut oy) = ds.view.origin();
@@ -76,16 +91,27 @@ pub(super) fn request_render(
     };
     // A drag's sprite renders the document the drag started from, without the dragged layers;
     // otherwise the edited text (an IME composition included) or a highlighter stroke is drawn live.
-    let (doc, skip, highlighter_generation) = match sprite {
-        Some((doc, skip)) => (doc, skip, None),
-        None => {
-            let (doc, generation) = app.canvas_document(ds);
-            (doc, vec![], generation)
-        }
+    // Motion hands the page evaluated at the playhead here, for the pixels only.
+    let (doc, skip, highlighter_generation) = match (sprite, preview) {
+        (Some((doc, skip)), _) => (doc, skip, None),
+        // Text being composed with Motion open is evaluated too, or the letters follow the
+        // keyboard while the animation stands still until they are committed.
+        (None, Some(motion)) => match app.preedit_view() {
+            Some(text) => (Arc::new(figcraft_doc::anim::motion::evaluate(&text.doc, ds.page, app.ui.motion.playhead_ms)), vec![], None),
+            None => (motion, vec![], None),
+        },
+        (None, None) => match held {
+            Some(base) => (base, vec![], None),
+            None => {
+                let (doc, generation) = app.canvas_document(ds);
+                (doc, vec![], generation)
+            }
+        },
     };
     let outlined = if ds.view.outlines_selection { ds.selection.clone() } else { vec![] };
     let proof = ds.view.proof_srgb && !doc.color_profile.is_srgb();
     let outline_extras = figcraft_render::Outline { hidden: ds.view.outline_hidden, bounds: ds.view.outline_bounds, light: false };
+    let dark_sections = crate::theme::Tokens::get(ctx).dark;
     // Render beyond the visible viewport. During a pan the previous texture then still covers
     // the screen while the worker renders newly exposed content. Request a new buffer before the
     // visible area reaches its edge, rather than exposing an empty strip each pointer move.
@@ -108,6 +134,7 @@ pub(super) fn request_render(
         fonts: figcraft_text::layout_generation(),
         proof,
         dots,
+        dark_sections,
         highlighter_generation,
     };
     if let Some(previous) = &app.canvas.submitted {
@@ -132,6 +159,7 @@ pub(super) fn request_render(
         solo: key.solo,
         proof,
         dots,
+        dark_sections,
         uid: ds.uid,
         highlighter_generation,
         zoom_preview: ds.view.pixel_preview_scale().is_none(),

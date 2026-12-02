@@ -36,6 +36,7 @@ figcraft-ui-egui = { path = "crates/ui-egui" }
 figcraft-mcp = { path = "crates/mcp" }
 figcraft-collab-net = { path = "crates/collab-net" }
 figcraft-plugin = { path = "crates/plugin" }
+figcraft-agent = { path = "crates/agent" }
 
 # Keep every craft-libs crate on one rev.
 # Which paths stored in a document may be followed (craft-libs).
@@ -91,6 +92,11 @@ craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "d45308
 craft-color-transform = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0" }
 craft-geom = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0" }
 craft-gif = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0", features = ["frames"] }
+# Video fills (figcraft-format's `video`): the MP4 and MOV reader, the H.264 decoder, and the
+# Y'CbCr to RGB conversion its pictures need.
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0", default-features = false, features = ["isobmff"] }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0", features = ["h264-decode"] }
+craft-color = { git = "https://github.com/storytold/craft-libs", rev = "d45308b704a4c60e3538c38294b911ba6fa514f0" }
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }
@@ -146,6 +152,10 @@ crc32fast = "1"
 wasmi = { version = "2", default-features = false, features = ["std", "stable", "validate", "portable-dispatch"] }
 wat = "1.261"
 
+# The agent's HTTP client: blocking, rustls (the TLS provider collab-net already uses), pure Rust
+# and forbidden from `unsafe`. Already in the lock through craft-update.
+ureq = { version = "3.5", features = ["json"] }
+
 # ui
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
@@ -177,12 +187,23 @@ unreachable = "deny"
 # Workspace crates keep file:line in panic backtraces; dependencies carry no debug info. Both make
 # the test build faster and the target dir smaller.
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# These crates keep opt-level 1: their hot loops are slow unoptimised, and their deep recursion
+# (render, .fig import, the plug-in host) overflows the fixed thread stacks at opt-level 0.
+[profile.dev.package.figcraft-render]
+opt-level = 1
+
+[profile.dev.package.figcraft-format]
+opt-level = 1
+
+[profile.dev.package.figcraft-plugin]
+opt-level = 1
 
 [profile.release]
 lto = "thin"

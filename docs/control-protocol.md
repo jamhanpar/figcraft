@@ -162,6 +162,18 @@ With `"onError": "continue"` in its params, `command.batch` rolls back only the 
 runs the rest and returns one `{step, command, ok, result}` or `{step, command, ok, error}` object
 per step; the request succeeds even when some steps fail (see [MCP server](mcp.md)).
 
+`file.refresh {automatic?}` reloads externally changed native files that have no local edits, gestures,
+text/version previews, live session or open branch tabs. It keeps tab identity, view, and any
+selection still present in the replacement, returning `{refreshed: [document uid], errors: [message]}`.
+The desktop app uses `automatic: true`: a failed replacement waits 30 seconds before another
+attempt, and its deadline wakes the app even if its stamp stays unchanged. An explicit refresh
+(the default, `automatic: false`) retries immediately. The UI reports each file/replacement
+failure once until recovery or a new stamp.
+
+The desktop app runs this when its file watcher notices a save from another process. Conflicting
+local edits stay unsaved: use Revert to saved to load the disk version, or Save as to a different
+file to keep both. `file.save {overwrite: true}` explicitly chooses the local version.
+
 Inside `command.batch`, a step can name itself with `"as"` and later steps use its result:
 `{"$ref": "name"}` in a step's params stands for the `id` in that step's result, and `{"$step": n}`
 for the `id` in step `n`'s result (zero-based). Either takes `"field"` for another key or a slash
@@ -350,7 +362,9 @@ text tool).
 Raw window input for the next frame, as if from the mouse and keyboard: it reaches the panels,
 popovers and fields (`ui.pointer` and `ui.key` drive the canvas tools and shortcuts instead).
 `events` is a list of `{move: [x, y]}`, `{down: [x, y], button?: "secondary"}`,
-`{up: [x, y], button?}`, `{key, shift?, alt?, cmd?}` (pressed and released; egui key names such as
+`{up: [x, y], button?}`, `{touch: [x, y], phase: "start" | "move" | "end", finger?}` (a finger on
+a touch screen, 0 by default; finger 0 also moves, presses and lifts the pointer, which then goes
+away, as a touch screen does), `{key, shift?, alt?, cmd?}` (pressed and released; egui key names such as
 `ArrowLeft`, `Escape`, `A`), `{text}` (typed text), `{scroll: [dx, dy], shift?, alt?, cmd?}` (a
 mouse wheel at the pointer: the content moves by that many points, so a negative `dy` scrolls down)
 `{leave: true}` (the pointer left the window), `{hold: {alt?, shift?, cmd?}}` (keep those modifier
@@ -374,9 +388,9 @@ file; a batch whose file changed before a frame took it is not applied, and its 
 
 Invoke a menu item exactly like clicking it (this may open a dialog). Returns `{ok, lastError}`.
 
-### `ui.set {rightTab?, leftTab?, theme?, home?, homeSection?, homeSearch?, homeRecentsView?, homeRecentsSort?, homeRecentsOrder?, palette?, mainMenu?, focusRegion?, colorPicker?, variables?, layerFilter?, collapseLayers?, exportPreview?, preview?, presentScroll?, colorProfileDialog?, stylePicker?, stylePickerEdit?, stylePickerView?, iconGallery?, protoEditor?, contextMenu?, contextSelectLayer?, commentOpen?, commentDraft?, commentFilter?, commentSort?, commentSearch?, commentReply?, commentEdit?, presentComments?, devCompare?, devCompareMode?, devCompareSplit?, annotationFilter?, resetFrameStats?, pluginsWindow?, pluginsTab?, pluginConfirm?, pluginForm?, devCompareVersion?}`
+### `ui.set {rightTab?, leftTab?, theme?, home?, homeSection?, homeSearch?, homeRecentsView?, homeRecentsSort?, homeRecentsOrder?, palette?, mainMenu?, focusRegion?, colorPicker?, variables?, layerFilter?, collapseLayers?, exportPreview?, preview?, previewWindow?, presentScroll?, colorProfileDialog?, stylePicker?, stylePickerEdit?, stylePickerView?, iconGallery?, protoEditor?, contextMenu?, contextSelectLayer?, commentOpen?, commentDraft?, commentFilter?, commentSort?, commentSearch?, commentReply?, commentEdit?, presentComments?, devCompare?, devCompareMode?, devCompareSplit?, annotationFilter?, resetFrameStats?, pluginsWindow?, pluginsTab?, pluginConfirm?, pluginForm?, devCompareVersion?}`
 
-Switch panels and modes: `rightTab` `design|prototype|inspect`, `leftTab` `file|assets`, `theme`,
+Switch panels and modes: `rightTab` `design|prototype|inspect`, `leftTab` `file|assets|plugins`, `theme`,
 `home` (bool), `homeSection` (`recents`, `online` or `templates`: which section the home screen shows, as `ui.inspect` reports it; opening
 `online` asks each server once what became of your online files), `homeRecentsView` (`grid|list`), `homeRecentsSort` (`modified|name|created`) and `homeRecentsOrder` (`desc|asc`): how the home screen shows its recent files (kept in the preferences; `ui.inspect` reports them under `homeRecents` with each file and whether its picture is in), `palette` (bool: the Actions palette), `mainMenu` (bool, or a top-level menu such
 as `"Plugins"` to open the main menu with it open), `homeSearch` (text, at most 256 characters: filters locally known open, recent and online files plus starter templates in Home; an empty string returns to the selected section),
@@ -395,7 +409,9 @@ Variables editor), `layerFilter` (string:
 open the layers search with that filter; `null` closes it), `collapseLayers` (true: collapse the
 layers tree), `exportPreview` (bool: the Design panel Export section's preview), `preview` (true or a
 frame id: open the prototype preview pane like `proto.preview`; false or `null` closes it),
-`presentScroll` (`[x, y]`: scroll the presented screen, the full window's else the pane's, clamped
+`previewWindow` (bool: show the open preview pane in an OS window of its own, or back over the
+canvas; a one-window build and a running screen reader keep it over the canvas; `ui.inspect`
+reports it as `previewWindow`), `presentScroll` (`[x, y]`: scroll the presented screen, the full window's else the pane's, clamped
 to what it can scroll), `colorProfileDialog` (`srgb|displayP3`: open File ▸ Color profile with that
 profile chosen; `null` closes it), `stylePicker` (`fill|stroke|effect|grid|text`: open the style
 picker for the selection, `text` being the text style browser of the Typography section; `null`

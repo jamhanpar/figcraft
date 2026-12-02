@@ -27,7 +27,9 @@ mod derived;
 mod edit;
 mod ink;
 mod items;
+mod link;
 mod mindmap;
+mod pens;
 mod reshape;
 mod tools;
 
@@ -37,6 +39,9 @@ pub use connectors::{END_HANDLE_PX, selected_connector_ends};
 use connectors::{connector_cmd, reattach};
 pub use derived::route;
 pub(crate) use derived::{settle_routes, settle_stamps, settle_text, stamp_target};
+pub use link::web_address;
+pub(crate) use pens::read as read_pens;
+pub use pens::{InkPen, MAX_PENS, active_pen};
 
 /// The topmost sticky or shape at `p` on `page`, other than `except`, sections and frames looked
 /// into: what a "+" handle dragged onto it joins (#1919).
@@ -75,7 +80,7 @@ pub use items::{CONNECTED_GAP, connected_place};
 pub use items::{STICKY_TEXT_SIZE, edit_text, owner_of_text, text_of};
 use items::{add_connected, ink_cmd, next_sticky, shape_cmd, stamp_cmd, sticky_cmd};
 pub(crate) use mindmap::settle_mind_maps;
-pub use mindmap::{mind_node_target, mind_sibling};
+pub use mindmap::{MindSides, OutlineRow, OutlineStep, mind_node_target, mind_outline, mind_sibling, mind_sides, outline_drop, outline_step};
 pub(crate) use reshape::path_handle_at;
 pub use reshape::selected_connector_handles;
 
@@ -113,6 +118,12 @@ pub const INK_COLORS: [(&str, Color); 8] = [
 ];
 /// The stroke weights `tool.ink` takes.
 pub const INK_WEIGHTS: std::ops::RangeInclusive<f64> = 0.1..=100.0;
+
+/// The five stroke widths the ink bar offers for `tool` (#2641), finest first: each tool's own
+/// weight at first is among them.
+pub fn ink_widths(tool: ToolId) -> [f64; 5] {
+    if tool == ToolId::Highlighter { [8.0, 12.0, HIGHLIGHTER.0, 32.0, 48.0] } else { [1.0, 2.0, MARKER.0, 8.0, 16.0] }
+}
 /// How far the eraser reaches around the pointer (screen pixels).
 pub const ERASER_PX: f64 = 8.0;
 /// The point eraser's sizes (`tool.eraser {size}`): name and how far it reaches around the pointer
@@ -263,6 +274,27 @@ pub fn specs() -> Vec<CommandSpec> {
             mindmap::mind_map_add
         ),
         spec!(
+            "board.mindMapLayout",
+            "Mind map layout",
+            "{id? (a mind map node; default the selected or edited one), layout: right|left|both|down} → {id (the map's first node), layout}  the sides of the first node its map grows on, or down from it as an org chart with right-angled lines: on both, the first half of its children (right ones then left ones, top to bottom) go on the right and the rest on the left; every node keeps its parent and its place among its siblings, and the map lays itself out again",
+            true,
+            mindmap::mind_map_layout
+        ),
+        spec!(
+            "board.mindMapOutline",
+            "Mind map outline",
+            "{id? (a mind map node; default the selected or edited one)} → {rows: [{id, depth, text}]}  the map as an indented list: its first node (depth 0), then every node under it depth first, siblings in the map's order (the right side top to bottom, then the left side, then an org chart's row left to right)",
+            false,
+            mindmap::mind_map_outline
+        ),
+        spec!(
+            "board.mindMapMove",
+            "Move in mind map",
+            "{id (a mind map node, not a first one), parent? (a mind map node, default its own), index? (its place among the parent's other children in outline order, default the end)} → {id, parent, index}  the node and everything under it hang from that parent there, growing the way of the sibling it lands next to, and the map lays itself out again in that order",
+            true,
+            mindmap::mind_map_move
+        ),
+        spec!(
             "board.codeBlock",
             "Code block",
             "{x?, y? (its top-left in the parent; default a four-line block centred in the view), language? (bash|cpp|css|go|graphql|html|javascript|json|kotlin|plainText|python|ruby|rust|sql|swift|typescript; default typescript), text?, width? (210 to 100000; default 576), parent?, edit? (start typing in it; default false)} → {id, text, language}  a dark panel holding monospace text: as wide as it is made, as tall as its lines (four at least)",
@@ -275,6 +307,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id? | ids? (code blocks; default the selected ones, or the one being typed in), language} → {ids}",
             true,
             code::set_language
+        ),
+        spec!(
+            "board.link",
+            "Link card",
+            "{url (one http or https address), x?, y? (its top-left in the parent; default centred in the view), parent?} → {id, url}  a card naming the page by its address and site; board.linkPreview fills in its title and picture",
+            true,
+            link::link_cmd
+        ),
+        spec!(
+            "board.linkPreview",
+            "Link preview",
+            "{id? (a link card; default the selection)} → {id, title, site, picture}  reads the page (desktop app only; a few seconds at most) and shows its title, site and picture on the card; without the network it fails and the card stays as it was",
+            true,
+            link::preview_cmd
+        ),
+        spec!(
+            "board.openLink",
+            "Open link",
+            "{id? (a link card; default the selection)} → {id, url}  opens the card's page in the browser",
+            false,
+            link::open_cmd
         ),
         spec!("board.label", "Connector label", "{id (a connector; default the selection), text (empty removes it)} → {id, label}", true, label_cmd),
         spec!(
@@ -348,9 +401,16 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "tool.ink",
             "Ink",
-            "{tool? (pencil|marker|highlighter; default the current one), color? (black|gray|red|orange|yellow|green|blue|violet or any colour; the Pencil also takes auto: black, or white on a dark page or frame), weight? (0.1 to 100)} → {tool, color, weight}  the ink that tool's new strokes get (omit color and weight to read it)",
+            "{tool? (pencil|marker|highlighter; default the current one), color? (black|gray|red|orange|yellow|green|blue|violet or any colour; the Pencil also takes auto: black, or white on a dark page or frame), weight? (0.1 to 100)} → {tool, color, weight, widths (the five the ink bar offers)}  the ink that tool's new strokes get (omit color and weight to read it)",
             false,
             tool_ink
+        ),
+        spec!(
+            "tool.pens",
+            "Saved pens",
+            "{save? (true: keep the Marker's or Highlighter's ink as a pen, in the next free of 3 slots; or a slot, 1–3: one in use to save over, or the next free one), tool? (marker|highlighter: whose ink `save` keeps; default the current tool), use? (1–3: draw with that pen, its tool and ink), remove? (1–3)} → {pens: [{slot, tool, color, weight}], active?}  pens kept with the preferences; omit all to list them",
+            false,
+            pens::pens_cmd
         ),
         spec!(
             "tool.inkLasso",
@@ -453,6 +513,19 @@ fn tool_ink(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let weight = weight_param(cmd, p)?;
+    set_ink(s, tool, color, weight);
+    let ink = s.tool.ink(tool).unwrap_or_default();
+    Ok(json!({
+        "tool": tool.id(),
+        "color": ink.color.map_or_else(|| "auto".to_string(), |c| c.to_css_hex()),
+        "weight": ink.weight,
+        "widths": ink_widths(tool),
+    }))
+}
+
+/// Set the ink `tool` draws with: its colour (`Some(None)`: the Pencil's own) and weight, each
+/// when given.
+fn set_ink(s: &mut Session, tool: ToolId, color: Option<Option<Color>>, weight: Option<f64>) {
     let b = &mut s.tool.board;
     match tool {
         ToolId::Marker => {
@@ -469,8 +542,6 @@ fn tool_ink(s: &mut Session, p: &Value) -> Result<Value> {
             ink.weight = weight.unwrap_or(ink.weight);
         }
     }
-    let ink = s.tool.ink(tool).unwrap_or_default();
-    Ok(json!({"tool": tool.id(), "color": ink.color.map_or_else(|| "auto".to_string(), |c| c.to_css_hex()), "weight": ink.weight}))
 }
 
 fn shape_of(cmd: &str, v: &str) -> Result<BoardShape> {

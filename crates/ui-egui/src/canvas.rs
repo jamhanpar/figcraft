@@ -126,6 +126,11 @@ impl CanvasState {
         self.submitted.as_ref().map(|k| k.skip.as_slice())
     }
 
+    /// The address of the document the last submitted canvas job renders.
+    pub(crate) fn submitted_doc(&self) -> Option<usize> {
+        self.submitted.as_ref().map(|k| k.doc)
+    }
+
     /// Whether the canvas shows a finished render that leaves no layer out.
     pub(crate) fn shows_whole_render(&self) -> bool {
         self.texture.is_some() && !self.tex_skipped
@@ -154,6 +159,11 @@ impl CanvasState {
     /// Where the drag sprite shows on screen (at one pixel per point), if there is one.
     pub(crate) fn sprite_rect(&self, app: &FigApp) -> Option<Rect> {
         drag_sprite::screen_rect(app, 1.0)
+    }
+
+    /// The shift the drag sprite's texture shows its layers at, when it is rendered again as it moves.
+    pub(crate) fn sprite_shown_shift(&self, app: &FigApp) -> Option<(f64, f64)> {
+        drag_sprite::shown_shift(app)
     }
 }
 
@@ -515,7 +525,10 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
         })
         .unwrap_or(t.canvas);
     let dots = crate::board_bar::dots(app, bg, &t);
-    request_render(app, worker, &ctx, ppp, max_texture_side, dots);
+    // Motion previews the page at the playhead for the renderer alone: what the canvas hit-tests,
+    // edits and records in undo is the real document.
+    let preview = app.preview_document();
+    request_render(app, worker, &ctx, ppp, max_texture_side, dots, preview);
     drag_sprite::drop_orphan(&mut app.canvas);
     // Every finished render is shown, even when a newer one is already on its way: renders finish
     // in order, and an edit every frame (a drag) would otherwise never show until it stopped.

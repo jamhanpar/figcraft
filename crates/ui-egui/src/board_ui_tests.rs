@@ -14,7 +14,7 @@ use crate::layers_drag_tests::Ui;
 use crate::live_tests::{flat, has_text, text_center};
 use crate::shortcuts_tests::press;
 
-fn click(u: &mut Ui, p: Pos2) {
+pub(crate) fn click(u: &mut Ui, p: Pos2) {
     for pressed in [true, false] {
         u.frame(vec![Event::PointerMoved(p), Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
     }
@@ -26,7 +26,7 @@ fn id(v: &Value) -> NodeId {
 }
 
 /// The app on a new board.
-fn board() -> Ui {
+pub(crate) fn board() -> Ui {
     let mut s = Session::new();
     s.execute("file.newBoard", &json!({})).unwrap();
     let mut u = Ui::new(s);
@@ -439,6 +439,44 @@ fn preferences_set_the_board_grid_and_the_default_dots_keep_their_size() {
     assert!(has_text(&shapes, "Board grid") && !has_text(&shapes, "Spacing"));
 }
 
+/// The bar over a table: its colours go on the cell clicked in it, or on every cell.
+#[test]
+fn the_bars_colours_go_on_the_picked_cell_or_the_whole_table() {
+    let mut u = board();
+    let t = id(&u.app.run("board.table", json!({"rows": 2, "columns": 2, "x": 0, "y": 0})).unwrap());
+    u.frame(vec![]);
+    u.frame(vec![]);
+    let cell_of = |u: &Ui, r: usize, c: usize| {
+        let d = u.app.session.doc().unwrap();
+        let row = d.node(t).unwrap().children[r];
+        d.node(row).unwrap().children[c]
+    };
+    let filled = |u: &Ui, n: NodeId| !u.app.session.doc().unwrap().node(n).unwrap().fills.is_empty();
+    let swatch = |u: &mut Ui| {
+        let tree = u.frame_output(vec![]).platform_output.accesskit_update.unwrap().nodes;
+        let b = tree.iter().map(|(_, n)| n).find(|n| n.label() == Some("Blue")).and_then(|n| n.bounds()).unwrap();
+        pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+    };
+    u.ctx.enable_accesskit();
+    u.frame(vec![]);
+    let (a, b) = (cell_of(&u, 1, 1), cell_of(&u, 1, 0));
+    let at = u.app.to_screen(240.0, 60.0);
+    click(&mut u, at);
+    assert_eq!(figcraft_engine::board_table::active_cell(&u.app.session), Some(a));
+    let blue = swatch(&mut u);
+    click(&mut u, blue);
+    assert!(filled(&u, a) && !filled(&u, b), "only the picked cell");
+    // Off the table and back: the table again, not the cell.
+    let off = u.app.to_screen(900.0, 700.0);
+    click(&mut u, off);
+    click(&mut u, at);
+    assert_eq!(u.app.session.selection(), [t]);
+    assert_eq!(figcraft_engine::board_table::active_cell(&u.app.session), None);
+    let blue = swatch(&mut u);
+    click(&mut u, blue);
+    assert!(filled(&u, b), "the whole table");
+}
+
 /// Moving a selected connector's end with the mouse: it snaps to a side, and with Cmd/Ctrl held it
 /// goes where the pointer is on the object.
 #[test]
@@ -476,7 +514,7 @@ fn cmd_while_moving_a_connector_end_places_it_on_the_object() {
 }
 
 /// `board.mindMap` at the page's origin: the first node, its three children and their branches.
-fn mind_map(u: &mut Ui) -> (NodeId, [NodeId; 3], [NodeId; 3]) {
+pub(crate) fn mind_map(u: &mut Ui) -> (NodeId, [NodeId; 3], [NodeId; 3]) {
     let out = u.app.run("board.mindMap", json!({"x": 0, "y": 0})).unwrap();
     u.frame(vec![]);
     u.frame(vec![]);
@@ -512,7 +550,7 @@ fn text_of_node(u: &Ui, n: NodeId) -> String {
     u.app.session.doc().unwrap().node(t).unwrap().kind.text().unwrap().characters.clone()
 }
 
-fn select(u: &mut Ui, ids: &[NodeId]) {
+pub(crate) fn select(u: &mut Ui, ids: &[NodeId]) {
     u.app.session.execute("select.set", &json!({"ids": ids})).unwrap();
     u.frame(vec![]);
     u.frame(vec![]);
@@ -614,7 +652,7 @@ fn the_bar_colours_and_sizes_a_node_and_restyles_a_branch_without_line_types() {
     let (_, [c0, c1, _], lines) = mind_map(&mut u);
     select(&mut u, &[c0]);
     let r = bar(&u).expect("the bar shows");
-    assert_eq!(r.width(), 336.0);
+    assert_eq!(r.width(), 436.0, "colours, text sizes, then the layout menu");
     let text = figcraft_engine::board::text_of(u.app.session.doc().unwrap(), c0).unwrap();
     let ink = u.app.session.doc().unwrap().node(text).unwrap().fills.clone();
     click(&mut u, pos2(r.min.x + 8.0 + 5.0 * 24.0 + 10.0, r.center().y));
