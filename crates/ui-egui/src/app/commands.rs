@@ -28,6 +28,7 @@ impl FigApp {
         self.observe_presentation();
         if let Ok(v) = &r {
             self.note_toggle(id, v);
+            self.note_skipped(id, v);
         }
         r
     }
@@ -44,6 +45,15 @@ impl FigApp {
             _ => return,
         };
         self.toast(msg);
+    }
+
+    /// Replace math with result says how many of the selected text layers weren't math and stayed
+    /// as they were.
+    fn note_skipped(&mut self, id: &str, result: &Value) {
+        let n = result.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);
+        if id == "text.calculate" && n > 0 {
+            self.toast(crate::i18n::trn("{n} text layers aren't math and stayed as they were", n, &[]));
+        }
     }
 
     /// A programmatic command that changed the engine clipboard never wrote the system clipboard:
@@ -276,14 +286,24 @@ impl FigApp {
                 "contextMenu" => self.ui.key_menu = true,
                 "selectArea" => self.start_key_box(),
                 "image.crop" => {
-                    // Crop mode takes the canvas: an open colour picker would edit the same paint.
-                    self.ui.picker = None;
-                    self.ui.crop = r
+                    let target = r
                         .data
                         .get("id")
                         .and_then(figcraft_engine::params::id_of)
                         .zip(r.data.get("index").and_then(Value::as_u64))
                         .map(|(id, i)| (id, i as usize));
+                    if r.data.get("picker").and_then(Value::as_bool) == Some(true) {
+                        // A double-click on the image: its fill opens in the colour picker, which
+                        // shows the Crop paint's handles on the canvas (crop mode would close it).
+                        self.ui.crop = None;
+                        if let Some((id, index)) = target {
+                            self.open_picker(crate::colorpicker::PickerTarget::Paint { fills: true, index, ids: vec![id] }, None);
+                        }
+                    } else {
+                        // Crop mode takes the canvas: an open colour picker would edit the same paint.
+                        self.ui.picker = None;
+                        self.ui.crop = target;
+                    }
                 }
                 "canvas.renameLabel" => {
                     self.ui.rename_label = r.data.get("id").and_then(figcraft_engine::params::id_of).map(|id| layers::Rename { id, start: true });
@@ -343,6 +363,11 @@ impl FigApp {
     /// recovery deadlines. It never reads UI input, so it must not scan events, run shortcuts or
     /// lay out anything.
     pub fn background_tick(&mut self, ctx: &egui::Context) {
+        // The agents link follows the launcher's switch and the agent settings without a restart.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(agents) = self.agents.as_mut() {
+            agents.sync(&self.session.prefs.agents, &craft_ui::runtime::windows::WindowHost::of(ctx));
+        }
         crate::control::background(self, ctx);
         // What happened in a live session (the network woke us for it).
         if self.session.live_poll() {

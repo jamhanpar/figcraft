@@ -18,14 +18,24 @@ reply:    {"id": 1, "ok": true, "result": ...}
 
 **The token.** Each launch makes a random token and writes it to a file only the user can read:
 `<settings folder>/control/<port>.token` for `--control PORT` (`FIGCRAFT_CONTROL_DIR` names another
-folder), `<settings folder>/agent-control.token` for the port the ArtCraft Launcher's agents switch
-opens (named, with the port, in `agent-connection.json`). `FIGCRAFT_CONTROL_TOKEN` (at least 32
-characters) sets it instead, for harnesses and sandboxes whose clients can't read the file. A
-connection's first request carries it as `"token"`; later ones may. A first request without it, or
-with another, gets an error and the connection ends before anything is queued; so does a connection
-that sends nothing for 5 s. The port is bound before the file is written, so a second launch on a
-taken port leaves the running app's token alone, and an app that can't write the file doesn't
-listen.
+folder). `FIGCRAFT_CONTROL_TOKEN` (at least 32 characters) sets it instead, for harnesses and
+sandboxes whose clients can't read the file. A connection's first request carries it as `"token"`;
+later ones may. A first request without it, or with another, gets an error and the connection ends
+before anything is queued; so does a connection that sends nothing for 5 s. The port is bound before
+the file is written, so a second launch on a taken port leaves the running app's token alone, and an
+app that can't write the file doesn't listen.
+
+**The agents channel.** While the ArtCraft Launcher's agents switch names FigCraft, the window also
+serves the same methods on a second loopback port, the suite's agents channel (craft-libs
+`craft_automation::agents::AgentLink`, the same in every Craft app): the port and the token file
+(`<settings folder>/agent-control.token`, kept across launches) are named in
+`<settings folder>/agent-connection.json`. A connection there signs in first, within 10 s: with the
+challenge handshake (`auth.challenge {clientNonce}` answered with `{serverNonce, serverProof}`, then
+`auth {proof}`; the token never crosses the wire, and the client checks the window's proof before it
+sends its own), or with `auth {token}`. Requests are the lines above without `"token"`, at most
+1 MiB; replies at most 8 MiB. Each request runs confined to the agent folders (see *Confining file
+access*); `agent.folders {}` answers which. A window started with `--control` has no agents channel.
+`figcraft-cli mcp` is its client (`docs/mcp.md`).
 
 Requests are queued and run on the UI thread at the start of the next frame, so replies reflect the
 real UI state. A request that the UI doesn't answer within 60 s gets a timeout error that says what
@@ -263,8 +273,8 @@ returns one level of children.
 
 ### `ui.inspect {}`
 
-UI state: panels and tabs (`panels`: the `left` and `right` panels' widths as asked for and whether the left one is closed, `leftCollapsed`), the navigation bar (`navBar`: `autoHide`, whether it hides itself, `view.autoHideNavBar`; `out`, whether it shows over the layers panel now), the cursor the canvas shows (`cursor`: a CSS cursor name such as `default`, `crosshair`, `ew-resize`, `grab`, `copy`, `not-allowed`, `zoom-in`, or one FigCraft draws: `rotate <degrees>`, `pen`, `pen-close`, `pen-add`, `pen-bend`, `eyedropper`, `comment`; `null` while the pointer is elsewhere or over something with a cursor of its own, a ruler guide or a gradient handle; the engine's own hint is `tool.overlay.cursor`), current tool (`tool`: its id, overlay hints and, for a selected
-ellipse, its arc handles `arcHandles`, for a selected rectangle, frame, polygon or star, its corner radius and ratio handles `shapeHandles`; see [mcp.md](mcp.md#measuring-the-scale-tool-arc-handles-and-selecting)), canvas rect, dialogs, view, timings (`frameMs`,
+UI state: panels and tabs (`panels`: the `left` and `right` panels' widths as asked for and whether the left one is closed, `leftCollapsed`), the navigation bar (`navBar`: `autoHide`, whether it hides itself, `view.autoHideNavBar`; `out`, whether it shows over the layers panel now), the cursor the canvas shows (`cursor`: a CSS cursor name such as `default`, `crosshair`, `ew-resize`, `grab`, `copy`, `not-allowed`, `zoom-in`, or one FigCraft draws: `rotate <degrees>`, `pen`, `pen-close`, `pen-add`, `pen-bend`, `pen-delete`, `handle`, `handle-one`, `eyedropper`, `comment`; `null` while the pointer is elsewhere or over something with a cursor of its own, a ruler guide or a gradient handle; the engine's own hint is `tool.overlay.cursor`), current tool (`tool`: its id, overlay hints and, for a selected
+ellipse, its arc handles `arcHandles`, for a selected rectangle, frame, polygon or star, its corner radius and ratio handles `shapeHandles` (for a selected text, its font size handle); see [mcp.md](mcp.md#measuring-the-scale-tool-arc-handles-and-selecting)), canvas rect, dialogs, view, timings (`frameMs`,
 `renderMs`), frames drawn since start or the last `ui.set {resetFrameStats: true}` (`framesDrawn`;
 an idle window draws none), how long building them took (`frameTimes`: `{frames, meanMs, maxMs}`, the
 UI pass before it is painted) and the most frequent repaint requests behind them (`repaintCauses`:
@@ -487,6 +497,13 @@ command does the same.
 Closing a window closes its files, asking first when one has unsaved changes; the main window
 closing while others are open takes over one of them, and closing the last window quits.
 
+### `agent.folders {}`
+
+The folders this connection's requests may open files from and save them to:
+`{read_folder, write_folder, confined}`. On the agents channel these are the agent folders; on
+`--control` the app's own automation roots, or `confined: false` (and `null` folders) for an app
+started without any. `figcraft-cli mcp`'s `agent_folders` tool asks this.
+
 ### `app.quit {}`
 
 Close the app (every window, without asking about unsaved changes).
@@ -505,8 +522,8 @@ echo '{"id":2,"method":"ui.screenshot","params":{"path":"/tmp/figcraft.png"}}' >
 read -r reply <&3; echo "$reply"
 ```
 
-For agents, prefer the MCP server (`figcraft-cli mcp --attach 7979`, see `docs/mcp.md`): it wraps
-these methods in documented tools and returns images inline.
+For agents, prefer the MCP server (plain `figcraft-cli mcp` with the ArtCraft Launcher's agents
+switch on, see `docs/mcp.md`): it wraps these methods in documented tools and returns images inline.
 
 ## In the browser: `window.figcraft`
 
@@ -514,7 +531,8 @@ The web build has no TCP server (a page can't listen on a socket), so it offers 
 page itself, as promises on `window.figcraft` (`apps/figcraft-web/src/api.rs`). An agent driving FigCraft in a
 browser tab, or a host app showing it in an `<iframe>`, uses the commands it would send to the desktop
 app. It is opt-in: the page installs `window.figcraft` only when its URL has a `control` query entry
-(`index.html?control`, which can be combined with other flags: `?webgl&control`).
+(`index.html?control`, which can be combined with other flags: `?webgl&control`), or when the canvas has a
+`data-control` attribute (a page that runs FigCraft in its own document, `data-host="page"`, cannot always choose its URL).
 
 | Call | |
 |---|---|

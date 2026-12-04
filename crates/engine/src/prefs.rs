@@ -59,6 +59,11 @@ pub struct Prefs {
     pub language: String,
     /// The name comments are signed with (and whose comments count as yours).
     pub user_name: String,
+    /// This profile signed as the default name ("You") before a real name replaced it, so messages,
+    /// reads and reactions under the default are its own (`cmd::comment::legacy_default`). Off for a
+    /// profile that never was the default, so a shared file's "You" messages aren't someone else's to
+    /// edit.
+    pub was_default_name: bool,
     /// Reduce motion: the interface's own animations are off (the system's setting turns them off
     /// too). Prototype transitions still play.
     pub reduce_motion: bool,
@@ -159,6 +164,26 @@ pub struct Prefs {
     /// in force.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "crate::keymap::read_custom")]
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    /// What agents the ArtCraft Launcher's switch lets into the open window may do (`pref.agents`,
+    /// the Agents page of Preferences): the port they connect on, the folders they open from and
+    /// save to, and what `figcraft-cli mcp` does while FigCraft is closed. `figcraft-cli` reads the
+    /// same key from the saved preferences.
+    #[serde(skip_serializing_if = "is_default_agents", deserialize_with = "read_agents")]
+    pub agents: AgentSettings,
+}
+
+/// The agent settings every Craft app saves (camelCase: `controlPort`, `readRoot`, `writeRoot`,
+/// `whenAppClosed`).
+pub use craft_control::agents::{AgentSettings, WhenAppClosed};
+
+fn is_default_agents(a: &AgentSettings) -> bool {
+    *a == AgentSettings::default()
+}
+
+/// Reads the saved agent settings; anything that doesn't read as them reads as the defaults, so a
+/// settings file edited by hand never costs the other preferences.
+fn read_agents<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<AgentSettings, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
 }
 
 /// Recently run actions kept for the Actions palette (newest first).
@@ -183,6 +208,7 @@ impl Default for Prefs {
             pages_height: None,
             language: "system".into(),
             user_name: cmd::comment::DEFAULT_AUTHOR.into(),
+            was_default_name: false,
             reduce_motion: false,
             nav_bar_auto_hide: false,
             ui_scale: 1.0,
@@ -211,6 +237,7 @@ impl Default for Prefs {
             recent_actions: Vec::new(),
             team_libraries: Vec::new(),
             shortcuts: BTreeMap::new(),
+            agents: AgentSettings::default(),
         }
     }
 }
