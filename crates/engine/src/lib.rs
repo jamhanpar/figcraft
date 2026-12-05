@@ -27,6 +27,7 @@ pub mod icons;
 pub mod keymap;
 pub mod measure;
 pub mod proto_run;
+pub mod restore;
 mod selection;
 mod sharing;
 pub use assets::components;
@@ -172,6 +173,8 @@ pub struct Session {
     pub live: live::Lives,
     /// Commands the UI runs without waiting on a server ([`Session::start_background`]).
     pub background: background::Background,
+    /// Session restore: the last run's session while it is on offer, online files on their way.
+    pub restore: restore::State,
     /// Live agent events (comment changes), shared with the control channel's `events.poll`.
     pub events: Arc<events::EventLog>,
     /// Events recorded inside a group: (kind, document, path, data).
@@ -453,6 +456,8 @@ mod image_crop_tests;
 #[cfg(test)]
 mod image_data_tests;
 #[cfg(test)]
+mod image_edit_tests;
+#[cfg(test)]
 mod image_hit_tests;
 #[cfg(test)]
 mod image_readable_tests;
@@ -573,6 +578,8 @@ mod page_clipboard_tests;
 #[cfg(test)]
 mod page_copy_navigation_tests;
 #[cfg(test)]
+mod page_delete_neighbour_tests;
+#[cfg(test)]
 mod page_opening_tests;
 #[cfg(test)]
 mod page_target_tests;
@@ -668,6 +675,8 @@ mod reopen_tests;
 mod responsive_tests;
 #[cfg(test)]
 mod rest_slot_tests;
+#[cfg(test)]
+mod restore_tests;
 #[cfg(test)]
 mod retained_walk_tests;
 #[cfg(test)]
@@ -792,6 +801,8 @@ mod variables_io_tests;
 mod variant_binding_import_tests;
 #[cfg(test)]
 mod variant_mode_switch_tests;
+#[cfg(test)]
+mod variant_scale_tests;
 #[cfg(test)]
 mod variant_shared_props_tests;
 #[cfg(test)]

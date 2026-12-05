@@ -282,6 +282,18 @@ impl FigApp {
                         self.services.open_url(url);
                     }
                 }
+                // Edit in PhotoCraft wrote the image to `path`; when PhotoCraft can't start, the file is shown
+                // in its folder, since a save from any editor updates the layer.
+                "open.photocraft" => {
+                    if let Some(path) = r.data["path"].as_str().map(std::path::Path::new)
+                        && !self.services.open_in_photocraft(path)
+                    {
+                        self.services.reveal_path(path);
+                        self.toast(crate::i18n::tr(
+                            "PhotoCraft couldn't be started, so the image is shown in its folder: save it from any image editor to update the layer.",
+                        ));
+                    }
+                }
                 "layers.collapseAll" => layers::collapse_all(self),
                 "contextMenu" => self.ui.key_menu = true,
                 "selectArea" => self.start_key_box(),
@@ -349,7 +361,7 @@ impl FigApp {
                 "dialog.plugins" => self.ui.plugins_window = true,
                 "dialog.pluginSave" => plugins_ui::save_file(self, &r.data),
                 "dialog.cursorChat" => live::open_chat(self),
-                "window.new" | "window.focus" | "window.fullscreen" => self.window_requests.push(r),
+                "window.new" | "window.focus" | "window.fullscreen" | "session.restore" => self.window_requests.push(r),
                 _ => {}
             }
         }
@@ -369,6 +381,7 @@ impl FigApp {
             agents.sync(&self.session.prefs.agents, &craft_ui::runtime::windows::WindowHost::of(ctx));
         }
         crate::control::background(self, ctx);
+        self.restore.main_was = self.session.ds().ok().map(|d| d.uid);
         // What happened in a live session (the network woke us for it).
         if self.session.live_poll() {
             if let Some(m) = self.session.message.take() {
