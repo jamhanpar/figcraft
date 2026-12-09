@@ -59,6 +59,8 @@ mod align_grid_double_click_tests;
 #[cfg(test)]
 mod board_connect_tests;
 #[cfg(test)]
+mod board_fit_tests;
+#[cfg(test)]
 mod board_line_tests;
 #[cfg(test)]
 mod board_mind_layout_ui_tests;
@@ -130,11 +132,15 @@ mod colorpicker_selection_tests;
 #[cfg(test)]
 mod comments_tests;
 #[cfg(test)]
+mod component_conflicts_tests;
+#[cfg(test)]
 mod component_header_tests;
 #[cfg(test)]
 mod component_props_reorder_tests;
 #[cfg(test)]
 mod component_set_narrow_tests;
+#[cfg(test)]
+mod component_slot_search_tests;
 #[cfg(test)]
 mod component_swap_default_tests;
 #[cfg(test)]
@@ -238,6 +244,8 @@ mod layers_rename_tests;
 #[cfg(test)]
 mod layers_wide_names_tests;
 #[cfg(test)]
+mod layout_grid_nested_tests;
+#[cfg(test)]
 mod layout_scroll_click_tests;
 #[cfg(test)]
 mod layout_settings_tests;
@@ -281,6 +289,8 @@ mod menu_input_tests;
 mod menu_overflow_tests;
 #[cfg(test)]
 mod menu_scroll_tests;
+#[cfg(test)]
+mod mind_image_ui_tests;
 #[cfg(test)]
 mod mind_map_handle_ui_tests;
 #[cfg(test)]
@@ -446,6 +456,8 @@ mod variables_export_ui_tests;
 #[cfg(test)]
 mod variables_group_create_tests;
 #[cfg(test)]
+mod variables_import_ui_tests;
+#[cfg(test)]
 mod variables_rename_tests;
 #[cfg(test)]
 mod variables_select_tests;
@@ -474,6 +486,8 @@ mod vector_tail_ui_tests;
 #[cfg(test)]
 mod vectorize_menu_tests;
 #[cfg(test)]
+mod version_compare_ui_tests;
+#[cfg(test)]
 mod video_layer_icon_tests;
 #[cfg(test)]
 mod view_only_tests;
@@ -492,6 +506,7 @@ mod windows_tests;
 pub use canvas::board_bar;
 pub use canvas::board_connect;
 pub use canvas::board_facilitate;
+pub use canvas::board_fit;
 pub use canvas::comments;
 pub use canvas::cursors;
 pub use canvas::frame_labels;
@@ -515,6 +530,7 @@ pub use dialogs::plugins_ui;
 pub use dialogs::sampled_color;
 pub use dialogs::updates_ui;
 pub use dialogs::variables_panel;
+pub use dialogs::version_compare;
 pub use home::home_recents;
 pub use home::online;
 pub use panels::assets_panel;
@@ -718,6 +734,8 @@ pub struct UiState {
     /// Crop mode (`image.crop`): the layer and the index of the image fill whose crop handles
     /// show on the canvas until Enter, Escape or a click outside the image.
     pub crop: Option<(NodeId, usize)>,
+    /// The fill picker's preview of a video fill (play, pause, scrub), drawn on the canvas only.
+    pub(crate) video_preview: Option<widgets::video_fill::VideoPreview>,
     /// The colour picker's popover while it is open (its place survives a drag).
     pub picker_popover: Option<popover::Popover>,
     /// The control that opened the picker, refreshed every frame it is drawn (the panel scrolls):
@@ -832,6 +850,8 @@ pub struct UiState {
     pub versions: versions::VersionUi,
     /// The branch review dialog, while open.
     pub branch_review: Option<branch_ui::ReviewView>,
+    /// The window comparing two versions of the file, while open.
+    pub version_compare: Option<version_compare::CompareView>,
     /// Dev Mode: annotations on the canvas and the ready-for-dev list.
     pub dev: dev_mode::DevUi,
 
@@ -960,6 +980,7 @@ impl Default for UiState {
             picker: None,
             picker_context: None,
             crop: None,
+            video_preview: None,
             picker_popover: None,
             picker_button: None,
             picker_button_id: None,
@@ -1020,6 +1041,7 @@ impl Default for UiState {
             comments: comments::CommentUi::default(),
             versions: versions::VersionUi::default(),
             branch_review: None,
+            version_compare: None,
             dev: dev_mode::DevUi::default(),
 
             last_copy: None,
@@ -1099,6 +1121,13 @@ pub struct FigApp {
     /// The screens there are, `[x, y, width, height]` in screen points (the app says; none known
     /// in the browser and in tests): restored windows open on them.
     pub monitors: Vec<[f32; 4]>,
+    /// Each of `monitors`' own scale (the system's pixels a point there), in the same order; empty
+    /// when not known (each is then taken at the main window's): restored windows open at their
+    /// screen's scale.
+    pub monitor_scales: Vec<f32>,
+    /// The main window's pixels a point when the app looked `monitors` up (the points they are
+    /// in); `None`: not known, taken as its scale now.
+    pub monitors_ppp: Option<f32>,
     /// Keeping and restoring the session.
     restore: restore::Restore,
     /// Native dialogs complete asynchronously so their modal event loop never re-enters winit.

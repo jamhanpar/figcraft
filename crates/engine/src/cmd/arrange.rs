@@ -586,6 +586,11 @@ pub fn scale_node(doc: &mut Document, id: NodeId, k: f64) -> Result<()> {
                     // From the frost it draws with (an older file's past 100 draws at 100).
                     g.frost = (g.sanitized().frost * k).min(figcraft_doc::Glass::MAX_FROST);
                 }
+                EffectKind::Shader(s) => {
+                    // From the period it draws with (a stored one past the range draws at its end).
+                    let (lo, hi) = figcraft_doc::Shader::SCALE_RANGE;
+                    s.scale = (s.sanitized().scale * k).clamp(lo, hi);
+                }
             }
         }
         if let Some(l) = n.layout.as_mut() {
@@ -736,8 +741,7 @@ fn reorder(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let ds = s.ds()?;
     let base = ds.interaction.as_ref().filter(|_| boolean(p, "fromGesture") == Some(true)).map(|i| i.doc.clone()).unwrap_or_else(|| ds.doc.clone());
-    let layout =
-        crate::selection_reorder::ReorderLayout::new(&base, &ids).ok_or_else(|| bad(cmd, "select a regular row, column or complete aligned grid"))?;
+    let layout = crate::selection_reorder::ReorderLayout::new(&base, &ids).ok_or_else(|| bad(cmd, "select a row, column or grid with even gaps"))?;
     let positions = layout
         .block_positions(source, &marked, target, swap)
         .ok_or_else(|| bad(cmd, "source, target and marked layers must belong to the selection"))?;
