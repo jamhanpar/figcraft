@@ -128,7 +128,7 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             .collect(),
         None => Vec::new(),
     };
-    let mut warnings = font_warnings(&s.ds()?.doc, &ids, &props);
+    let mut warnings = Vec::new();
     // Type-specific keys go to the layers that take them and are skipped, with a warning, on the
     // others: auto layout keys to frame-like layers, `path` to vectors. With none among the targets
     // that take them, the first refuses them (`props::layout_mut`, `props::apply`).
@@ -197,6 +197,8 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The canvas shows the notice; a script reads the same side effects in `warnings` (#2178).
     let doc = &s.ds()?.doc;
+    // The fonts the layers are now set in, first (a `fontWeight` names a style, #3447).
+    warnings.splice(0..0, font_warnings(doc, &targets, &props));
     let parents = crate::cmd::props::turned_fixed(doc, &hugging);
     let children = crate::cmd::props::turned_fixed(doc, &filling);
     for ((n, horizontal), (was, why)) in parents
@@ -236,11 +238,24 @@ fn clipped_variants(doc: &figcraft_doc::Document, ids: &[NodeId]) -> Vec<String>
         .collect()
 }
 
-/// A `fontFamily` that isn't installed draws in a fallback font: say so, and where to get it
+/// Once `props` are applied to `ids`: a family that isn't installed draws in a fallback font, so
+/// when the call set `fontFamily`, `fontStyle` or `fontWeight`, say so once per missing family the
+/// layers' text is now set in, where to get it, and which of its styles the fallback can't keep
 /// ([`crate::fonts::missing_warning`]). Then the `fontStyle` warnings.
 pub(crate) fn font_warnings(doc: &figcraft_doc::Document, ids: &[NodeId], props: &serde_json::Map<String, Value>) -> Vec<String> {
-    let missing = props.get("fontFamily").and_then(Value::as_str).and_then(crate::fonts::missing_warning);
-    missing.into_iter().chain(font_style_warnings(doc, ids, props)).collect()
+    let mut families: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if ["fontFamily", "fontStyle", "fontWeight"].iter().any(|k| props.contains_key(*k)) {
+        for t in ids.iter().filter_map(|i| doc.node(*i)).filter_map(|n| n.kind.text()) {
+            for (_, _, st) in t.spans() {
+                let styles = families.entry(st.font_family.trim().to_string()).or_default();
+                if !styles.contains(&st.font_style) {
+                    styles.push(st.font_style.clone());
+                }
+            }
+        }
+    }
+    let missing = families.iter().filter_map(|(family, styles)| crate::fonts::missing_warning(family, styles));
+    missing.chain(font_style_warnings(doc, ids, props)).collect()
 }
 
 /// A `fontStyle` draws in the family's face nearest to it, as a text layer resolves it. When that
@@ -261,7 +276,6 @@ fn font_style_warnings(doc: &figcraft_doc::Document, ids: &[NodeId], props: &ser
     families.sort();
     families.dedup();
     let norm = |s: &str| s.to_lowercase().replace([' ', '-', '_'], "");
-    let (want_w, want_i) = (i32::from(figcraft_doc::style_weight(style)), style.to_lowercase().contains("italic"));
     families
         .into_iter()
         .filter_map(|family| {
@@ -270,8 +284,7 @@ fn font_style_warnings(doc: &figcraft_doc::Document, ids: &[NodeId], props: &ser
                 return None;
             }
             let face = figcraft_text::find_face(&family, style).filter(|f| f.family.eq_ignore_ascii_case(&family))?;
-            let w = face.axis("wght").map_or(i32::from(face.weight), |a| a.clamp(f64::from(want_w)).round() as i32);
-            if face.instance(style).is_some() || (w == want_w && face.italic == want_i) {
+            if face.draws_style(style) {
                 return None;
             }
             Some(format!("{family} has no `{style}` style: it draws in {}, the nearest (it has: {})", face.style, styles.join(", ")))
@@ -366,7 +379,8 @@ pub(crate) fn fill_regions(s: &Session, cmd: &str, p: &Value, ids: &[NodeId]) ->
 /// Runs `f` on the own fill stack of each of `regions` of vector `id` (a region without one
 /// starts from the layer's fills, which stay as they are). A region that inherits the layer's
 /// fills keeps inheriting when `f` leaves the stack as it was, so later edits of the layer's
-/// fills still reach it; a region's own stack is only replaced once `f` succeeds.
+/// fills still reach it; a region's own stack is only replaced once `f` succeeds. A stack `f`
+/// changes leaves its shared style and its variables.
 pub(crate) fn edit_region_fills(
     doc: &mut figcraft_doc::Document,
     id: NodeId,
@@ -380,7 +394,14 @@ pub(crate) fn edit_region_fills(
         let mut list = region.fills.clone().unwrap_or_else(|| inherited.clone());
         f(&mut list)?;
         if region.fills.is_some() || list != inherited {
-            region.fills = Some(list);
+            // Paints edited by hand follow their style and variables no more, as a layer's don't.
+            if region.fills.as_ref() != Some(&list) {
+                region.fills = Some(list);
+                crate::cmd::styles::unbind_region(region, |_| true);
+                region.fill_style = None;
+            } else {
+                region.fills = Some(list);
+            }
         }
     }
     Ok(())
