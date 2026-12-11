@@ -311,6 +311,31 @@ pub(crate) fn validate_image_raw_within(key: &str, width: u32, height: u32, byte
     Ok(ImageData::new(Arc::new(bytes), width, height))
 }
 
+/// Whether `bytes` are what `key` names: a content-hash key ([`ImageData::claims_content_hash`])
+/// that is exactly their lowercase sha256 (what a cache of images by content hash may keep).
+pub fn hashes_to(key: &str, bytes: &[u8]) -> bool {
+    ImageData::claims_content_hash(key) && key == sha256_hex(bytes)
+}
+
+/// The content-addressed images `changes` put, with their bytes, each checked as a change applying
+/// would check it (so they hash to their keys); the rest are skipped.
+pub fn put_images(changes: &[Change]) -> Vec<(String, Arc<Vec<u8>>)> {
+    changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Put { entry: Entry::Image(key), value } if ImageData::claims_content_hash(key) => {
+                image_of(key, value).ok().and_then(|img| img.bytes()).map(|b| (key.clone(), b))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The content-addressed images of `doc` whose bytes hash to their keys, with those bytes.
+pub fn hashed_images(doc: &Document) -> Vec<(String, Arc<Vec<u8>>)> {
+    doc.images.iter().filter_map(|(key, img)| img.bytes().filter(|b| hashes_to(key, b)).map(|b| (key.clone(), b))).collect()
+}
+
 /// Validate base64-encoded image bytes and dimensions under [`ImageData::MAX_BYTES`].
 pub(crate) fn validate_image_base64(key: &str, width: u32, height: u32, encoded: &str) -> Result<ImageData, Error> {
     validate_image_base64_within(key, width, height, encoded, ImageData::MAX_BYTES)
@@ -419,6 +444,13 @@ fn diff_map<K: Ord + Clone, V>(
 /// The document-level changes that turn `a` into `b`.
 pub(crate) fn diff(a: &Document, b: &Document, out: &mut Vec<Change>) -> Result<(), Error> {
     diff_scalars(a, b, out)?;
+    // A page newly chosen to open the file on (`opening`) that already is the current page still
+    // writes it, in the same batch: otherwise a different choice made at once would stay on the
+    // server even when this one arrives last.
+    let opening = |d: &Document, p| matches!(d.node(p).map(|n| &n.kind), Some(figcraft_doc::NodeKind::Page { opening: true, .. }));
+    if let Some(p) = b.current_page.filter(|p| a.current_page == Some(*p) && opening(b, *p) && !opening(a, *p)) {
+        out.push(Change::SetDoc { prop: DocProp::CurrentPage, value: Json::of(&Some(p))? });
+    }
     STYLES.diff(a, b, out)?;
     COMMENTS.diff(a, b, out)?;
     COLLECTIONS.diff(a, b, out)?;

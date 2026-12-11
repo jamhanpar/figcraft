@@ -18,6 +18,7 @@ mod autopan;
 mod background;
 mod builder;
 mod drag_sprite;
+mod grid_clip;
 pub(crate) mod input;
 pub(crate) use input::release_fields_for_press;
 mod outline;
@@ -41,6 +42,7 @@ pub mod board_facilitate;
 pub mod board_fit;
 pub mod comments;
 pub mod cursors;
+pub mod frame_add;
 pub mod frame_labels;
 pub mod frame_stats;
 pub mod guides;
@@ -126,6 +128,9 @@ pub struct CanvasState {
     /// something on the canvas with a cursor of its own has it (a ruler guide, a gradient handle).
     pub cursor: Option<crate::cursors::Shown>,
     preedit: Option<PreeditView>,
+    /// An empty widget field being edited, drawn with its placeholder: the document and text it
+    /// was built from, and what it shows.
+    placeholder: Option<(Arc<Document>, NodeId, Arc<Document>)>,
     /// The pen pressure last reported during the current press (pen and stylus touches; the
     /// winit backends and browsers that report it).
     pressure: Option<f32>,
@@ -230,6 +235,7 @@ impl Default for CanvasState {
             hovering: false,
             last_hover: None,
             preedit: None,
+            placeholder: None,
             pressure: None,
             pen_force: None,
             wheel_is_mouse: false,
@@ -447,9 +453,30 @@ impl FigApp {
         (Arc::ptr_eq(&p.key.0, &doc) && p.key.1 == pe && p.key.2 == caret).then_some(p)
     }
 
+    /// Rebuild the view of an empty widget field being edited, with its placeholder drawn, when
+    /// the document or the edited text changed.
+    pub fn sync_placeholder(&mut self) {
+        if self.placeholder_view().is_some() {
+            return;
+        }
+        let key = self.session.ds().ok().and_then(|ds| Some((ds.doc.clone(), ds.text_edit.as_ref()?.id)));
+        self.canvas.placeholder = key.and_then(|(doc, id)| Some((doc, id, Arc::new(figcraft_engine::textedit::placeholder_doc(&self.session)?))));
+    }
+
+    /// The view of the empty widget field being edited, when it matches the current state.
+    fn placeholder_view(&self) -> Option<Arc<Document>> {
+        let (doc, id, shown) = self.canvas.placeholder.as_ref()?;
+        let ds = self.session.ds().ok()?;
+        let te = ds.text_edit.as_ref()?;
+        (Arc::ptr_eq(doc, &ds.doc) && *id == te.id && te.preedit.is_none()).then(|| shown.clone())
+    }
+
     pub(crate) fn canvas_document(&self, ds: &figcraft_engine::DocState) -> (Arc<Document>, Option<u64>) {
         if let Some(preedit) = self.preedit_view() {
             (preedit.doc.clone(), None)
+        } else if let Some(doc) = self.placeholder_view() {
+            // An empty widget field being edited still shows its placeholder.
+            (doc, None)
         } else if let Some((doc, generation)) = self.session.highlighter_preview_doc() {
             (doc, Some(generation))
         } else if let Some(doc) = crate::widgets::video_fill::canvas_doc(self, &ds.doc) {
@@ -555,7 +582,13 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
     }
     // A label rename the press took the keyboard from commits first, not into a move it begins.
     crate::frame_labels::commit_released_rename(app, &ctx);
-    let own_cursor = input(app, ui, &resp);
+    // An embed's canvas ([`crate::view_only`]) is only looked around in.
+    let own_cursor = if app.ui.view_only.is_some() {
+        input::navigate(app, ui, &resp);
+        false
+    } else {
+        input(app, ui, &resp)
+    };
     // A browser names no dragged file until the drop, so documents there still say "import", or
     // in Dev Mode show the Dev Mode note, though they open when dropped.
     let documents = ctx.input(|i| i.raw.hovered_files.iter().all(|f| f.path.as_deref().is_some_and(crate::is_document)));
@@ -566,13 +599,18 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
     } else {
         tr("Drop to import")
     };
-    match crate::colorpicker::image_drop_target(app, &ctx).filter(|_| !documents && app.ui.right_tab != crate::RightTab::Inspect) {
-        Some((rect, _)) => crate::drop_overlay(&ctx, rect, tr("Drop to use this image")),
-        None => crate::drop_overlay(&ctx, ctx.content_rect(), label),
+    if let Some(rect) = crate::motion::timeline::audio_drop_target(app, &ctx) {
+        crate::drop_overlay(&ctx, rect, tr("Drop to add audio"));
+    } else {
+        match crate::colorpicker::image_drop_target(app, &ctx).filter(|_| !documents && app.ui.right_tab != crate::RightTab::Inspect) {
+            Some((rect, _)) => crate::drop_overlay(&ctx, rect, tr("Drop to use this image")),
+            None => crate::drop_overlay(&ctx, ctx.content_rect(), label),
+        }
     }
     crate::guides::end_released(app, &ctx);
     crate::live::track_pointer(app, &ctx);
     app.sync_preedit();
+    app.sync_placeholder();
     // Retained rendering snaps the view outward and adds one pixel on each axis.
     let max_texture_side = (ctx.input(|i| i.max_texture_side).min(16_384) as u32).saturating_sub(1).max(1);
     let t = Tokens::get(&ctx);
@@ -678,6 +716,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
     crate::board_facilitate::show(app, &ctx, rect);
     crate::widget_bar::show(app, &ctx);
     crate::variant_add::show(app, &ctx);
+    crate::frame_add::show(app, &ctx);
     crate::selection_spacing::draw(app, &painter);
     crate::comments::draw(app, &painter);
     crate::live_text::draw(app, &painter);
@@ -800,6 +839,9 @@ fn describe_box([x0, y0, x1, y1]: [f64; 4]) -> String {
 
 #[cfg(test)]
 mod builder_poly_tests;
+
+#[cfg(test)]
+mod grid_overlay_tests;
 
 #[cfg(test)]
 mod outline_tests;

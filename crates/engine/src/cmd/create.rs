@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{CommandSpec, ok};
 use crate::params::{boolean, f64_of, get, id, num, num_or, opt_id, req_targets, string};
-use crate::{Result, Session, bad, spec};
+use crate::{EngineError, Result, Session, bad, spec};
 
 pub const PLACED_IMAGE_MAX_SIDE: f64 = 4096.0;
 
@@ -59,7 +59,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "node.create",
             "Create layer",
-            "{type: rectangle|ellipse|polygon|star|line|arrow|vector|text|frame|section|component|slice, x?, y? (relative to the parent frame; groups don't count), width?, height?, parent? (id; default: the page), index?, name?, text? | characters? (for text), path? | points? (vector: SVG path data | [[x,y],..]; x/y move their own origin, so the layer's left/top is x/y plus their box's unscaled offset), closed? (vector), props? {node.set keys}, select? (default true), children? ([node.create params without parent, each with children? of its own]: made inside it in the same undo step; the result mirrors the tree, {id, children: [{id, children?}, …]})}",
+            "{type: rectangle|ellipse|polygon|star|line|arrow|vector|text|frame|section|component|slice|document, x?, y? (relative to the parent frame; groups don't count), width?, height?, parent? (id; default: the page), index?, name?, text? | characters? (for text), markdown? (for a document: its Markdown source, which its layers are made from: headings, paragraphs, lists, fenced code, links), path? | points? (vector: SVG path data | [[x,y],..]; x/y move their own origin, so the layer's left/top is x/y plus their box's unscaled offset), closed? (vector), props? {node.set keys}, select? (default true), children? ([node.create params without parent, each with children? of its own]: made inside it in the same undo step; the result mirrors the tree, {id, children: [{id, children?}, …]})}",
             true,
             create
         ),
@@ -129,7 +129,71 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("frame.presets", "List frame presets", "{}", false, |_, _| {
             Ok(Value::Array(FRAME_PRESETS.iter().map(|(c, n, w, h)| json!({"category": c, "name": n, "width": w, "height": h})).collect()))
         }),
+        spec!(
+            "frame.addBeside",
+            "Add frame beside",
+            "{id? (a frame placed on the page; default: the one selected), empty? (true: an empty frame of its size instead of a copy)} → {id}  the copy (edit.duplicate) or empty frame goes to its right at its spacing (the gap to its nearest neighbour in its row, right side first, else 100) and is selected; the layers to its right that share its row move right by its width plus that gap; one undo step",
+            true,
+            add_beside
+        ),
     ]
+}
+
+/// `frame.addBeside`, the "+" beside a frame on the page: a copy of it (or, `empty`, a frame of its
+/// size) to its right, its neighbours on that side pushed aside to make room.
+fn add_beside(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "frame.addBeside";
+    let [id] = req_targets(CMD, s, p)?[..] else { return Err(bad(CMD, "takes one frame")) };
+    let doc = s.doc()?;
+    let n = doc.get(id)?;
+    let page = n.parent.filter(|q| doc.node(*q).is_some_and(Node::is_page));
+    let (Some(page), NodeKind::Frame) = (page, &n.kind) else { return Err(bad(CMD, "takes a frame placed directly on the page")) };
+    let b = doc.world_bounds(id).ok_or_else(|| bad(CMD, "the frame has no bounds"))?;
+    // The other visible layers of its row: those that overlap it from top to bottom. Hidden ones
+    // neither set the spacing nor move.
+    let row: Vec<(NodeId, figcraft_geom::Rect)> = doc
+        .get(page)?
+        .children
+        .iter()
+        .filter(|c| **c != id && doc.node(**c).is_some_and(|n| n.visible))
+        .filter_map(|c| Some((*c, doc.world_bounds(*c)?)))
+        .filter(|(_, r)| r.y0 < b.y1 && r.y1 > b.y0)
+        .collect();
+    let right: Vec<NodeId> = row.iter().filter(|(_, r)| r.x0 >= b.x1).map(|(c, _)| *c).collect();
+    // A locked layer is never moved for another; pushing the rest past it would overlap it.
+    if right.iter().any(|c| doc.node(*c).is_some_and(|n| n.locked)) {
+        return Err(EngineError::Disabled(CMD.into(), "a locked layer to its right is in the way".into()));
+    }
+    let gap = row
+        .iter()
+        .filter_map(|(_, r)| (r.x0 >= b.x1).then_some(r.x0 - b.x1))
+        .min_by(f64::total_cmp)
+        .or_else(|| row.iter().filter_map(|(_, r)| (r.x1 <= b.x0).then_some(b.x0 - r.x1)).min_by(f64::total_cmp))
+        .unwrap_or(100.0);
+    let step = b.width() + gap;
+    // A layer that stays (it starts left of the frame's right edge) but reaches into the new
+    // frame's place would end up under it.
+    if row.iter().any(|(c, r)| !right.contains(c) && r.x0 < b.x1 + step && r.x1 > b.x0 + step) {
+        return Err(EngineError::Disabled(CMD.into(), "a layer reaching past its right edge is in the way".into()));
+    }
+    let index = doc.index_in_parent(id).map(|i| i + 1);
+    let (w, h, transform) = (n.width, n.height, n.transform);
+    let empty = boolean(p, "empty") == Some(true);
+    let doc = s.doc_mut()?;
+    for c in &right {
+        super::arrange::move_world(doc, *c, step, 0.0)?;
+    }
+    // Run in this command, not through `execute`, so the push and the new frame are one undo step.
+    let made = if empty {
+        let made = frame_create(s, &json!({"x": 0, "y": 0, "width": w, "height": h, "parent": page, "index": index}))?["id"].clone();
+        // The frame's size and turn, where a copy would go.
+        let nid = crate::params::id_of(&made).ok_or_else(|| bad(CMD, "no frame made"))?;
+        s.doc_mut()?.get_mut(nid)?.transform = figcraft_geom::Affine::translate((step, 0.0)) * transform;
+        made
+    } else {
+        super::edit::duplicate(s, &json!({"ids": [id], "dx": step, "dy": 0}))?["ids"][0].clone()
+    };
+    Ok(json!({"id": made}))
 }
 
 /// The top-most frame-like (or section) node on the page containing page point `pt`,
@@ -180,6 +244,7 @@ pub fn kind_for(t: &str) -> Option<(NodeKind, &'static str)> {
         "component" => (NodeKind::Component { description: String::new(), props: Default::default(), prop_order: Vec::new() }, "Component"),
         "group" => (NodeKind::Group, "Group"),
         "slice" => (NodeKind::Slice, "Slice"),
+        "document" => (NodeKind::Frame, "Document"),
         _ => return None,
     })
 }
@@ -345,6 +410,9 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         let what = if name.is_empty() { pn.kind.type_name().to_string() } else { format!("{} \"{}\"", pn.kind.type_name(), name) };
         return Err(bad(cmd, format!("{parent} ({what}) can't contain layers")));
     }
+    if pn.markdown.is_some() {
+        return Err(bad(cmd, crate::markdown_doc::NO_LAYERS_IN));
+    }
     if base == "Section" && !doc.takes_sections(parent) {
         return Err(bad(cmd, "sections go on the page or in other sections"));
     }
@@ -357,7 +425,14 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         "Text" => (num_or(p, "width", 0.0), num_or(p, "height", 0.0)),
         "Frame" | "Component" => (num_or(p, "width", 100.0), num_or(p, "height", 100.0)),
         "Section" => (num_or(p, "width", 400.0), num_or(p, "height", 300.0)),
+        // As tall as its blocks: the layout pass sets the height.
+        "Document" => (num_or(p, "width", figcraft_doc::MD_WIDTH), 2.0 * figcraft_doc::MD_PAD),
         _ => (num_or(p, "width", 100.0), num_or(p, "height", 100.0)),
+    };
+    let markdown = match get(p, "markdown") {
+        None | Some(Value::Null) => None,
+        Some(_) if base != "Document" => return Err(bad(cmd, "`markdown` is for a document")),
+        Some(v) => Some(crate::markdown_doc::source_of(cmd, v)?),
     };
     // Vectors: path data or points define the shape and its box. `width`/`height`, when asked
     // for, scale the geometry: both sides independently, one side proportionally.
@@ -408,7 +483,7 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 return first;
             }
         }
-        if matches!(base, "Frame" | "Section" | "Component" | "Group") {
+        if matches!(base, "Frame" | "Section" | "Component" | "Group" | "Document") {
             s.doc().map(|d| d.next_name(base)).unwrap_or_else(|_| base.to_string())
         } else {
             base.to_string()
@@ -428,6 +503,9 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     node.transform = space.inverse() * figcraft_geom::Affine::translate((x + offset.0, y + offset.1));
     if base == "Arrow" {
         node.stroke.cap_end = StrokeCap::LineArrow;
+    }
+    if base == "Document" {
+        crate::markdown_doc::init(&mut node, markdown.unwrap_or_default());
     }
     if let NodeKind::Text(_) = node.kind
         && let Some((tw, th)) = figcraft_text::auto_size(&node)

@@ -216,7 +216,7 @@ fn used_components(doc: &Document, root: NodeId) -> BTreeSet<NodeId> {
                             out.insert(*default);
                             out.extend(preferred.iter().copied());
                         }
-                        PropDef::Slot { preferred } => out.extend(preferred.iter().copied()),
+                        PropDef::Slot { preferred, .. } => out.extend(preferred.iter().copied()),
                         _ => {}
                     }
                 }
@@ -252,13 +252,14 @@ pub fn closure(doc: &Document, roots: &[NodeId]) -> Vec<NodeId> {
     out
 }
 
-/// The style ids a layer links to (fill, stroke, effect, grid, text, and text styles on
-/// character ranges).
+/// The style ids a layer links to (fill, stroke, effect, grid, text, text styles on character
+/// ranges, and its clips' animation styles).
 pub(crate) fn style_links(n: &Node) -> impl Iterator<Item = &String> {
     let chars =
         n.kind.text().into_iter().flat_map(|t| std::iter::once(&t.style).chain(t.runs.iter().map(|r| &r.style))).filter_map(|s| s.style_id.as_ref());
     let regions = n.linked_regions().filter_map(|(_, r)| r.fill_style.as_ref());
-    [&n.styles.fill, &n.styles.stroke, &n.styles.effect, &n.styles.grid, &n.styles.text].into_iter().flatten().chain(chars).chain(regions)
+    let own = [&n.styles.fill, &n.styles.stroke, &n.styles.effect, &n.styles.grid, &n.styles.text].into_iter().flatten();
+    own.chain(chars).chain(regions).chain(n.motion.clip_styles())
 }
 
 /// Style ids the layers under `roots` link to.
@@ -1055,7 +1056,7 @@ fn localize(n: &mut Node, src: &Document, map: &BTreeMap<NodeId, NodeId>, styles
                         }
                         *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect();
                     }
-                    PropDef::Slot { preferred } => *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect(),
+                    PropDef::Slot { preferred, .. } => *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect(),
                     _ => {}
                 }
             }
@@ -1070,6 +1071,7 @@ fn localize(n: &mut Node, src: &Document, map: &BTreeMap<NodeId, NodeId>, styles
             t.map_text_styles(|s| styles.get(s).cloned());
         }
         n.map_region_links(|s| styles.get(s).cloned(), |v| Some(v.to_string()));
+        n.motion.map_clip_styles(|s| styles.get(s).cloned());
     }
     if let Some(vars) = vars {
         n.bound = std::mem::take(&mut n.bound).into_iter().filter_map(|(f, v)| vars.variables.get(&v).map(|l| (f, l.clone()))).collect();

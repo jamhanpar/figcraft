@@ -71,6 +71,8 @@ mod board_mind_outline_ui_tests;
 #[cfg(test)]
 mod board_picker_tests;
 #[cfg(test)]
+mod board_stack_ui_tests;
+#[cfg(test)]
 mod board_ui_tests;
 #[cfg(test)]
 mod bound_paint_chip_tests;
@@ -83,9 +85,13 @@ mod code_connect_panel_tests;
 #[cfg(test)]
 mod control_async_tests;
 #[cfg(test)]
+mod embed_tests;
+#[cfg(test)]
 mod emoji_font_tests;
 #[cfg(test)]
 mod eraser_bar_tests;
+#[cfg(test)]
+mod find_results_tests;
 #[cfg(test)]
 mod image_double_click_tests;
 #[cfg(test)]
@@ -98,6 +104,8 @@ mod scrollbar_tests;
 mod stamp_wheel_tests;
 #[cfg(test)]
 mod theme_startup_tests;
+#[cfg(test)]
+mod timer_music_tests;
 
 #[cfg(test)]
 mod a11y_tests;
@@ -194,6 +202,8 @@ mod field_wheel_tests;
 #[cfg(test)]
 mod font_menu_regrow_tests;
 #[cfg(test)]
+mod frame_add_tests;
+#[cfg(test)]
 mod frame_label_tests;
 #[cfg(test)]
 mod frame_new_from_selection_tests;
@@ -213,6 +223,8 @@ mod guide_snap_tests;
 mod header_icon_size_tests;
 #[cfg(test)]
 mod hex_field_target_tests;
+#[cfg(test)]
+mod home_projects_tests;
 #[cfg(test)]
 mod home_recents_tests;
 #[cfg(test)]
@@ -282,6 +294,10 @@ mod local_fonts_tests;
 #[cfg(test)]
 mod make_slot_naming_tests;
 #[cfg(test)]
+mod markdown_panel_tests;
+#[cfg(test)]
+mod match_preview_tests;
+#[cfg(test)]
 mod measure_nudge_tests;
 #[cfg(test)]
 mod menu_aim_tests;
@@ -305,6 +321,8 @@ mod mirror_tests;
 mod missing_fonts_tests;
 #[cfg(test)]
 mod motion_animation_tests;
+#[cfg(test)]
+mod motion_audio_tests;
 #[cfg(test)]
 mod motion_timeline_tests;
 #[cfg(test)]
@@ -464,6 +482,8 @@ mod variables_group_create_tests;
 #[cfg(test)]
 mod variables_import_ui_tests;
 #[cfg(test)]
+mod variables_keyboard_tests;
+#[cfg(test)]
 mod variables_rename_tests;
 #[cfg(test)]
 mod variables_select_tests;
@@ -515,6 +535,7 @@ pub use canvas::board_facilitate;
 pub use canvas::board_fit;
 pub use canvas::comments;
 pub use canvas::cursors;
+pub use canvas::frame_add;
 pub use canvas::frame_labels;
 pub use canvas::frame_stats;
 pub use canvas::guides;
@@ -529,6 +550,7 @@ pub use canvas::stamp_wheel;
 pub use canvas::variant_add;
 pub use canvas::widget_bar;
 pub use dialogs::branch_ui;
+pub use dialogs::check_designs;
 pub use dialogs::credits;
 pub use dialogs::import_report;
 pub use dialogs::missing_fonts;
@@ -537,6 +559,7 @@ pub use dialogs::sampled_color;
 pub use dialogs::updates_ui;
 pub use dialogs::variables_panel;
 pub use dialogs::version_compare;
+pub use home::home_projects;
 pub use home::home_recents;
 pub use home::online;
 pub use panels::assets_panel;
@@ -550,6 +573,7 @@ pub use panels::icons_panel;
 pub use panels::layers;
 pub use panels::layout_panel;
 pub use panels::list_drag;
+pub use panels::markdown_panel;
 pub use panels::mind_outline;
 pub use panels::proto_editor;
 pub use panels::proto_media;
@@ -582,6 +606,7 @@ use figcraft_engine::Session;
 use serde_json::{Value, json};
 
 pub use control::{ControlReply, ControlRequest, RequestGate, RequestState};
+pub use home_projects::{ProjectsNotSaved, ProjectsNotice};
 
 mod app;
 mod clock;
@@ -589,6 +614,7 @@ mod open;
 mod selection_cache;
 mod services;
 mod state;
+pub mod timer_music;
 
 pub(crate) use clock::repaint_in;
 pub use clock::{AUTO_SAVE_SECS, AUTOSAVE_SECS, FrameClock, ToastClock};
@@ -677,6 +703,9 @@ pub struct UiState {
     pub palette_hi: usize,
     /// The palette ignores one outside click after opening (the click that opened it).
     pub palette_armed: bool,
+    /// Shift is held on Select matching (a menu row or the palette's highlighted row): the canvas
+    /// outlines the layers it would select. Set by the menus, drawn by the canvas a frame later.
+    pub match_preview: bool,
     /// The context menu has been drawn at least once (its opening frame's press is spared).
     pub context_menu_shown: bool,
     /// This frame's Actions toolbar button rect: presses on it toggle, never dismiss.
@@ -780,6 +809,9 @@ pub struct UiState {
     pub tool_flyout: Option<&'static str>,
     /// On a board: the Design panel is shown (boards hide it until asked for).
     pub board_panel: bool,
+    /// The selected document's Markdown field takes the keyboard when it next shows (a document
+    /// just placed or double-clicked).
+    pub focus_markdown: bool,
     /// The toolbar's Draw mode (the mode switcher's first): the drawing tools each get a button.
     pub draw_mode: bool,
     pub last_error: Option<String>,
@@ -795,6 +827,8 @@ pub struct UiState {
     pub missing_fonts: Option<missing_fonts::Shown>,
     /// The eyedropper's Cmd/Ctrl+Shift pick, to make a colour style or variable of.
     pub sampled_color: Option<sampled_color::SampledColor>,
+    /// The Check designs window: hard-coded values that a variable or style holds.
+    pub check_designs: Option<check_designs::Shown>,
     pub screenshot_requests: Vec<(u64, String)>,
     pub frame_ms: f64,
     pub render_ms: f64,
@@ -837,7 +871,8 @@ pub struct UiState {
     /// The Design panel's Export section shows its preview.
     pub export_thumb: bool,
     pub zoom_menu: bool,
-    pub find: Option<(String, String)>,
+    /// The Find and replace window, while open.
+    pub find: Option<dialogs::FindUi>,
     /// The Rename layers dialog (several layers), while open.
     pub batch_rename: Option<dialogs::BatchRenameUi>,
     pub left_collapsed: bool,
@@ -949,6 +984,7 @@ impl Default for UiState {
             palette_tab: menus::PaletteTab::All,
             palette_hi: 0,
             palette_armed: false,
+            match_preview: false,
             context_menu_shown: false,
             actions_rect: None,
             variables: None,
@@ -1004,6 +1040,7 @@ impl Default for UiState {
             follow_system: false,
             tool_flyout: None,
             board_panel: false,
+            focus_markdown: false,
             draw_mode: false,
             last_error: None,
             pending_opens: Vec::new(),
@@ -1013,6 +1050,7 @@ impl Default for UiState {
             font_checks: Vec::new(),
             missing_fonts: None,
             sampled_color: None,
+            check_designs: None,
             screenshot_requests: Vec::new(),
             frame_ms: 0.0,
             render_ms: 0.0,
@@ -1114,6 +1152,8 @@ pub struct FigApp {
     /// Windows a control request waits for: the window's pass count when the wait began and the
     /// app-clock time it began, to tell a window that stopped drawing ([`control::background`]).
     control_waits: std::collections::BTreeMap<u64, (u64, f64)>,
+    /// The music that plays while a board's timer runs (one loop for the whole app).
+    pub(crate) timer_music: timer_music::TimerMusicUi,
     /// Input events from the control channel (`ui.input`) for the next frame's raw input.
     pub control_input: Vec<egui::Event>,
     /// Frames drawn and what asked for them (`ui.inspect`).
