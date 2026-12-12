@@ -26,6 +26,9 @@ use crate::components::{holds_content, inside_instance, path_map};
 use crate::params::id_of;
 use crate::{EngineError, Result};
 
+mod design_paste;
+pub(crate) use design_paste::{complete_retained_set, link_waiting_design_instances, retain_design_mains, retained_main};
+
 /// Largest library file read.
 pub const MAX_LIBRARY_FILE: u64 = 1024 * 1024 * 1024;
 /// Most library files a session remembers.
@@ -201,30 +204,35 @@ pub(crate) fn count_inserted(doc: &mut Document, roots: &[NodeId]) {
 fn used_components(doc: &Document, root: NodeId) -> BTreeSet<NodeId> {
     let mut out = BTreeSet::new();
     for id in doc.subtree(root) {
-        let Some(n) = doc.node(id) else { continue };
-        match &n.kind {
-            NodeKind::Instance { component, props } => {
-                out.insert(*component);
-                for k in swap_props(doc, *component) {
-                    out.extend(props.get(&k).and_then(id_of));
-                }
-            }
-            NodeKind::Component { props, .. } => {
-                for d in props.values() {
-                    match d {
-                        PropDef::InstanceSwap { default, preferred } => {
-                            out.insert(*default);
-                            out.extend(preferred.iter().copied());
-                        }
-                        PropDef::Slot { preferred, .. } => out.extend(preferred.iter().copied()),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
+        if let Some(n) = doc.node(id) {
+            component_refs(doc, n, &mut out);
         }
     }
     out
+}
+
+fn component_refs(doc: &Document, n: &Node, out: &mut BTreeSet<NodeId>) {
+    match &n.kind {
+        NodeKind::Instance { component, props } => {
+            out.insert(*component);
+            for k in swap_props(doc, *component) {
+                out.extend(props.get(&k).and_then(id_of));
+            }
+        }
+        NodeKind::Component { props, .. } => {
+            for d in props.values() {
+                match d {
+                    PropDef::InstanceSwap { default, preferred } => {
+                        out.insert(*default);
+                        out.extend(preferred.iter().copied());
+                    }
+                    PropDef::Slot { preferred, .. } => out.extend(preferred.iter().copied()),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The instance swap properties of component `c`.
@@ -424,10 +432,17 @@ fn new_library_id(doc: &Document, seed: u64) -> String {
     h.get(..16).map(str::to_string).unwrap_or(h)
 }
 
+/// The guideline documents a library carries: `doc`'s Markdown document layers with text, but
+/// those named to stay out of a library (`.` or `_` first), in page and layer order.
+pub fn guideline_documents(doc: &Document) -> impl Iterator<Item = (&Node, &str)> {
+    let nodes = doc.pages.iter().flat_map(|p| doc.subtree(*p)).filter_map(|id| doc.node(id));
+    nodes.filter(|n| !hidden_name(&n.name)).filter_map(|n| n.markdown.as_deref().filter(|md| !md.trim().is_empty()).map(|md| (n, md.as_str())))
+}
+
 /// Publish `sel` (asset roots, styles and variable collections) of `doc` as the library version
-/// after `prev` (the file's last published version, here or on its server; `None`: the first).
-/// `seed` keeps a first publish's new id unique. Refused when there is nothing to publish or
-/// nothing changed.
+/// after `prev` (the file's last published version, here or on its server; `None`: the first),
+/// with the file's [`guideline_documents`]. `seed` keeps a first publish's new id unique. Refused
+/// when there is nothing to publish or nothing changed.
 pub fn publish(doc: &Document, prev: Option<&PublishedLibrary>, sel: &Selection, description: Option<String>, seed: u64) -> Result<PublishedLibrary> {
     let cmd = "library.publish";
     if sel.is_empty() {
@@ -435,9 +450,11 @@ pub fn publish(doc: &Document, prev: Option<&PublishedLibrary>, sel: &Selection,
     }
     let (components, styles) = (&sel.components, &sel.styles);
     let units = closure(doc, components);
+    // The guideline documents go along, for agents in files using the library.
+    let guidelines: Vec<NodeId> = guideline_documents(doc).map(|(n, _)| n.id).collect();
     // The snapshot keeps the file's ids, on a page whose id none of them uses.
     let mut snap = Document::new(doc.name.clone());
-    let subtrees: Vec<(NodeId, Vec<NodeId>)> = units.iter().map(|u| (*u, doc.subtree(*u))).collect();
+    let subtrees: Vec<(NodeId, Vec<NodeId>)> = units.iter().chain(&guidelines).map(|u| (*u, doc.subtree(*u))).collect();
     if let Some(max) = subtrees.iter().flat_map(|(_, s)| s.iter()).max() {
         snap.reserve_ids(*max);
     }
@@ -449,6 +466,10 @@ pub fn publish(doc: &Document, prev: Option<&PublishedLibrary>, sel: &Selection,
     }
     snap.current_page = Some(page);
     for (u, sub) in &subtrees {
+        // A document inside a published component came with it.
+        if snap.node(*u).is_some() {
+            continue;
+        }
         let mut nodes: Vec<Node> = sub.iter().filter_map(|i| doc.node(*i).cloned()).collect();
         if let Some(r) = nodes.first_mut() {
             r.transform = doc.world_transform(*u);
@@ -573,8 +594,10 @@ pub fn publish(doc: &Document, prev: Option<&PublishedLibrary>, sel: &Selection,
         collections,
         variables,
     };
+    let texts = |d: &Document| guideline_documents(d).map(|(n, md)| (n.name.clone(), md.to_string())).collect::<Vec<_>>();
     if let Some(p) = prev
         && (LibraryManifest { version: p.manifest.version, time: p.manifest.time, ..manifest.clone() }) == p.manifest
+        && texts(&p.doc) == texts(&snap)
     {
         return Err(disabled(cmd, format!("no changes to publish since version {}", p.manifest.version)));
     }
@@ -622,6 +645,9 @@ impl Cache {
     /// [`load`](Self::load), refusing files larger than `max_bytes`. A server library link gives
     /// what was last fetched ([`Session::load_library`](crate::Session::load_library) fetches).
     pub fn load_limited(&mut self, path: &str, max_bytes: u64) -> Result<Arc<PublishedLibrary>> {
+        if crate::library_builtin::is_builtin_link(path) {
+            return crate::library_builtin::load(path);
+        }
         if crate::library_server::is_server_link(path) {
             return match self.cached(path) {
                 Some(r) => r.cloned().map_err(|e| EngineError::Other(e.to_string())),
@@ -659,6 +685,9 @@ impl Cache {
 
     /// What the last read of `path` gave (no file access).
     pub fn cached(&self, path: &str) -> Option<std::result::Result<&Arc<PublishedLibrary>, &str>> {
+        if let Some(lib) = crate::library_builtin::get(path) {
+            return Some(lib);
+        }
         self.entries.get(path).map(|e| e.result.as_ref().map_err(String::as_str))
     }
 
@@ -766,6 +795,11 @@ fn relative_to(doc_path: &str, lib: &str) -> Option<String> {
     up.chain(down).collect::<Option<Vec<_>>>().map(|parts| parts.join("/"))
 }
 
+/// Whether a library's path is no file's: a server link or a built-in library.
+fn elsewhere(path: &str) -> bool {
+    crate::library_server::is_server_link(path) || crate::library_builtin::is_builtin_link(path)
+}
+
 /// Before saving the document to `doc_path`: a library file link says where the file is from the
 /// document's folder instead of its absolute path, which would carry this computer's folders (and
 /// the user's name) into every copy of the file (#2794). Only a library with no relative path to it
@@ -775,9 +809,7 @@ pub fn relate_links(doc: &mut Document, doc_path: &str) {
         return;
     }
     for l in &mut doc.libraries_mut().enabled {
-        if let Some(relative) =
-            Some(&l.path).filter(|p| !p.is_empty() && !crate::library_server::is_server_link(p)).and_then(|p| relative_to(doc_path, p))
-        {
+        if let Some(relative) = Some(&l.path).filter(|p| !p.is_empty() && !elsewhere(p)).and_then(|p| relative_to(doc_path, p)) {
             l.path = relative;
         }
         // Files from before kept both; `path` says it all now.
@@ -791,12 +823,12 @@ pub fn relate_links(doc: &mut Document, doc_path: &str) {
 /// working directory.
 /// The open document keeps only the absolute `path`.
 pub fn resolve_links(doc: &mut Document, doc_path: &str) {
-    if doc.libraries.enabled.iter().all(|l| crate::library_server::is_server_link(&l.path) && l.relative.is_empty()) {
+    if doc.libraries.enabled.iter().all(|l| elsewhere(&l.path) && l.relative.is_empty()) {
         return;
     }
     let Some(folder) = doc_folder(doc_path) else { return };
     for l in &mut doc.libraries_mut().enabled {
-        if crate::library_server::is_server_link(&l.path) {
+        if elsewhere(&l.path) {
             l.relative.clear();
             continue;
         }
@@ -817,10 +849,19 @@ pub fn resolve_links(doc: &mut Document, doc_path: &str) {
     }
 }
 
-/// The enabled library `key` (its id, name or path).
+/// The enabled library `key` (its id, name or path), else the built-in one.
 pub fn find_link<'a>(doc: &'a Document, key: &str) -> Option<&'a LibraryLink> {
-    let l = &doc.libraries.enabled;
-    l.iter().find(|l| l.id == key).or_else(|| l.iter().find(|l| l.name == key || l.path == key))
+    fn find<'b>(l: impl Iterator<Item = &'b LibraryLink> + Clone, key: &str) -> Option<&'b LibraryLink> {
+        l.clone().find(|l| l.id == key).or_else(|| l.clone().find(|l| l.name == key || l.path == key))
+    }
+    find(doc.libraries.enabled.iter(), key).or_else(|| find(crate::library_builtin::links(), key))
+}
+
+/// The libraries `doc` lists: those it enabled, then the built-in ones (as it enabled them, if it did).
+pub fn listed_links(doc: &Document) -> impl Iterator<Item = &LibraryLink> {
+    let builtin = |l: &&LibraryLink| crate::library_builtin::links().any(|b| b.path == l.path);
+    let own = doc.libraries.enabled.iter().filter(move |l| !builtin(l));
+    own.chain(crate::library_builtin::links().map(|b| doc.libraries.enabled.iter().find(|l| l.path == b.path).unwrap_or(b)))
 }
 
 /// Copy images `hashes` of `src` that `doc` lacks.
@@ -915,6 +956,9 @@ pub fn import_styles(doc: &mut Document, lib: &PublishedLibrary, keys: &BTreeSet
         }
     }
     copy_images(doc, &lib.doc, &hashes);
+    if !out.is_empty() {
+        crate::library_builtin::enable(doc, &lib.manifest.id);
+    }
     out
 }
 
@@ -1015,7 +1059,26 @@ pub fn import_variables(
         }
         set_record(&mut doc.libraries_mut().variables, ImportedRecord { library: from.to_string(), key: from_key.to_string(), local, version });
     }
+    if out != VariableMap::default() {
+        crate::library_builtin::enable(doc, &m.id);
+    }
     out
+}
+
+fn remap_definition_props(props: &mut BTreeMap<String, PropDef>, map: &BTreeMap<NodeId, NodeId>) {
+    props.retain(|_, d| !matches!(d, PropDef::InstanceSwap { default, .. } if !map.contains_key(default)));
+    for d in props.values_mut() {
+        match d {
+            PropDef::InstanceSwap { default, preferred } => {
+                if let Some(l) = map.get(default) {
+                    *default = *l;
+                }
+                *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect();
+            }
+            PropDef::Slot { preferred, .. } => *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect(),
+            _ => {}
+        }
+    }
 }
 
 /// Point a layer copied from `src` at its new ids. [`Document::paste_nodes`] maps ids, children,
@@ -1046,21 +1109,7 @@ fn localize(n: &mut Node, src: &Document, map: &BTreeMap<NodeId, NodeId>, styles
                 }
             }
         }
-        NodeKind::Component { props, .. } => {
-            props.retain(|_, d| !matches!(d, PropDef::InstanceSwap { default, .. } if !map.contains_key(default)));
-            for d in props.values_mut() {
-                match d {
-                    PropDef::InstanceSwap { default, preferred } => {
-                        if let Some(l) = map.get(default) {
-                            *default = *l;
-                        }
-                        *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect();
-                    }
-                    PropDef::Slot { preferred, .. } => *preferred = preferred.iter().filter_map(|c| map.get(c).copied()).collect(),
-                    _ => {}
-                }
-            }
-        }
+        NodeKind::Component { props, .. } => remap_definition_props(props, map),
         _ => {}
     }
     if let Some(styles) = styles {
@@ -1076,6 +1125,7 @@ fn localize(n: &mut Node, src: &Document, map: &BTreeMap<NodeId, NodeId>, styles
     if let Some(vars) = vars {
         n.bound = std::mem::take(&mut n.bound).into_iter().filter_map(|(f, v)| vars.variables.get(&v).map(|l| (f, l.clone()))).collect();
         n.map_region_links(|s| Some(s.to_string()), |v| vars.variables.get(v).cloned());
+        n.map_interaction_variables(|v| vars.variables.get(v).cloned());
         n.var_modes = std::mem::take(&mut n.var_modes).into_iter().filter_map(|(c, m)| vars.collections.get(&c).map(|l| (l.clone(), m))).collect();
     }
     n.plugin_data.remove("figcraft.thumbnail");
@@ -1164,6 +1214,7 @@ pub fn import(doc: &mut Document, lib: &PublishedLibrary, keys: &[NodeId], updat
             None => libs.components.push(rec),
         }
     }
+    crate::library_builtin::enable(doc, &lid);
     Ok(map)
 }
 

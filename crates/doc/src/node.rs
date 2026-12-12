@@ -614,6 +614,10 @@ pub struct Node {
     /// language.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code_links: Vec<CodeLink>,
+    /// Main components and component sets: a link to their documentation (an http or https URL),
+    /// read through [`Node::docs_url`]. Shared, so the field costs a layer without one a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_url: Option<Shared<String>>,
     /// Dev resources: links for developers (docs, code, tickets…), in the order they were added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dev_resources: Vec<DevResource>,
@@ -753,9 +757,19 @@ pub const FIGMA_MAIN_KEY: &str = "fig.mainKey";
 pub const FIGMA_MAIN_PROPS: &str = "fig.mainProps";
 
 impl Node {
+    /// This main component's or set's documentation link (empty when it has none).
+    pub fn docs_url(&self) -> &str {
+        self.docs_url.as_deref().map_or("", String::as_str)
+    }
+
     /// Drop the Figma identity of a pasted main from this layer: a copy FigCraft makes is not that
     /// main, and a second layer holding the identity would take later pastes. Keeps `fig.main`.
     pub fn drop_figma_identity(&mut self) {
+        if self.plugin_data.contains_key("fig.main")
+            && let Some(file) = self.plugin_data.remove("fig.file")
+        {
+            self.plugin_data.entry("fig.mainFile".into()).or_insert(file);
+        }
         for k in FIGMA_IDENTITY_KEYS {
             self.plugin_data.remove(k);
         }
@@ -844,6 +858,7 @@ impl Node {
             plugin_data: BTreeMap::new(),
             annotations: Vec::new(),
             code_links: Vec::new(),
+            docs_url: None,
             dev_resources: Vec::new(),
             measurements: Vec::new(),
             board: None,
@@ -869,6 +884,16 @@ impl Node {
         figcraft_geom::Rect::new(0.0, 0.0, self.width, self.height)
     }
 
+    /// The box the layer takes under `xf`, as its group fits it: tight around a whole ellipse
+    /// (the box of its turned rect would be much wider), the box of its rect for arcs and every
+    /// other kind.
+    pub fn fit_box(&self, xf: Affine) -> figcraft_geom::Rect {
+        match &self.kind {
+            NodeKind::Ellipse { sweep, .. } if figcraft_geom::full_sweep(*sweep) => figcraft_geom::transform_ellipse_bbox(xf, self.local_rect()),
+            _ => figcraft_geom::transform_rect_bbox(xf, self.local_rect()),
+        }
+    }
+
     pub fn is_page(&self) -> bool {
         matches!(self.kind, NodeKind::Page { .. })
     }
@@ -889,9 +914,21 @@ impl Node {
         regions.iter().enumerate().filter(|(_, r)| r.is_linked())
     }
 
-    /// Every variable the layer binds: its own bindings, then those of its vector regions' paints.
+    /// Every variable the layer binds: its own bindings, then those of its vector regions' paints,
+    /// then those of its interactions' timing.
     pub fn bound_variables(&self) -> impl Iterator<Item = &VariableId> {
-        self.bound.values().chain(self.linked_regions().flat_map(|(_, r)| r.bound.values()))
+        self.bound
+            .values()
+            .chain(self.linked_regions().flat_map(|(_, r)| r.bound.values()))
+            .chain(self.interactions.iter().flat_map(|it| it.bound.values()))
+    }
+
+    /// Re-point the variables its interactions' timing is bound to through `var` (`None` drops the
+    /// binding; the field keeps the value it shows).
+    pub fn map_interaction_variables(&mut self, mut var: impl FnMut(&str) -> Option<VariableId>) {
+        for it in self.interactions.iter_mut().filter(|it| !it.bound.is_empty()) {
+            it.bound = std::mem::take(&mut it.bound).into_iter().filter_map(|(f, v)| Some((f, var(&v)?))).collect();
+        }
     }
 
     /// Re-point what the regions of a vector follow: each style link through `style` and each
@@ -981,7 +1018,15 @@ impl Node {
 
     /// Whether painted strokes are present.
     pub fn has_visible_stroke(&self) -> bool {
-        self.strokes.iter().any(|p| p.visible) && self.stroke.weight > 0.0
+        if !self.strokes.iter().any(|p| p.visible) {
+            return false;
+        }
+        if self.stroke.weight > 0.0 {
+            return true;
+        }
+        // Per-side weights (#3572): box-like kinds paint them at any overall weight; the other
+        // kinds draw no per-side strokes, so their weight of 0 stays invisible.
+        self.kind.has_independent_corners() && self.stroke.sides.is_some_and(|sides| sides.iter().any(|&w| w > 0.0))
     }
 
     /// A frame that doesn't clip its content paints its strokes under its children, so a child
@@ -1122,7 +1167,8 @@ impl Node {
     /// How far (local units) strokes and glyphs reach outside the box.
     pub fn outline_reach(&self) -> f64 {
         let stroke = if self.has_visible_stroke() {
-            let w = self.stroke.sides.map(|s| s.iter().copied().fold(0.0, f64::max)).unwrap_or_else(|| self.stroke.max_weight());
+            // Side weights are stroked with the brush, profile and wobble too (all of them, once wobbled).
+            let w = self.stroke.max_weight_at(self.stroke.sides.map_or(self.stroke.weight, |s| s.iter().copied().fold(0.0, f64::max)));
             let base = match self.stroke.align {
                 StrokeAlign::Inside => 0.0,
                 StrokeAlign::Center => w / 2.0,
@@ -1198,11 +1244,11 @@ impl Node {
 
     /// Whether a spread grows this node by exactly the spread: its outline mitres end on its box
     /// (see [`Node::outline_mitres_end_on_its_box`]), and so does its stroke. A dashed stroke is
-    /// cut into dashes with corners wherever they fall round the outline, and a width profile or a
-    /// brush can give the stroke corners of its own, which the spread mitres out.
+    /// cut into dashes with corners wherever they fall round the outline, and a width profile, a
+    /// brush or a dynamic stroke can give the stroke corners of its own, which the spread mitres out.
     fn grows_by_exactly_its_spread(&self) -> bool {
         let s = &self.stroke;
-        let cornered = self.has_visible_stroke() && (!s.dashes.is_empty() || s.profile().is_some() || s.brush.is_some());
+        let cornered = self.has_visible_stroke() && (!s.dashes.is_empty() || s.profile().is_some() || s.brush.is_some() || s.dynamic.is_some());
         !cornered && self.outline_mitres_end_on_its_box()
     }
 
