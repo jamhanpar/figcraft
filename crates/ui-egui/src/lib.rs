@@ -30,6 +30,8 @@ mod control_async;
 mod design_paste;
 pub mod dialogs;
 pub mod framework;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod generate_vector;
 pub mod home;
 pub mod i18n;
 pub mod icons;
@@ -41,6 +43,8 @@ mod packed;
 pub mod pending_open;
 pub mod popover;
 pub mod present;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod rename_layers;
 pub mod restore;
 pub mod shortcuts;
 pub mod tabs;
@@ -51,6 +55,8 @@ pub mod view_only;
 pub mod widgets;
 pub mod windows;
 
+#[cfg(test)]
+mod accent_preferences_tests;
 #[cfg(test)]
 mod agent_roots_tests;
 #[cfg(test)]
@@ -97,12 +103,18 @@ mod emoji_font_tests;
 mod eraser_bar_tests;
 #[cfg(test)]
 mod find_results_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod generate_vector_tests;
 #[cfg(test)]
 mod image_double_click_tests;
 #[cfg(test)]
 mod ink_bar_pens_tests;
 #[cfg(test)]
+mod point_accent_tests;
+#[cfg(test)]
 mod publish_withdraw_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod rename_layers_tests;
 #[cfg(test)]
 mod scrollbar_tests;
 #[cfg(test)]
@@ -332,6 +344,8 @@ mod mind_paste_tests;
 mod mirror_tests;
 #[cfg(test)]
 mod missing_fonts_tests;
+#[cfg(test)]
+mod more_shapes_panel_tests;
 #[cfg(test)]
 mod motion_animation_tests;
 #[cfg(test)]
@@ -601,6 +615,7 @@ pub use panels::right;
 pub use panels::scale_panel;
 pub use panels::section_panel;
 pub use panels::selection_colors;
+pub use panels::shapes_panel;
 pub use panels::shortcuts_panel;
 pub use panels::typography;
 pub use panels::variable_ui;

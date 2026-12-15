@@ -163,7 +163,8 @@ impl FigApp {
         self.ui.dark = dark;
         // New files take the theme's page colour (existing pages keep theirs).
         self.session.set_ui_dark(dark);
-        theme::apply_with(ctx, if dark { theme::Tokens::dark() } else { theme::Tokens::light() }, self.reduce_motion());
+        let tokens = if dark { theme::Tokens::dark() } else { theme::Tokens::light() };
+        theme::apply_with(ctx, tokens.with_accent(theme::accent_color(&self.session.prefs.accent)), self.reduce_motion());
         if self.worker.is_none() {
             self.worker = Some(render_worker::Worker::new(ctx.clone()));
         }
@@ -319,6 +320,8 @@ impl FigApp {
                 self.ui.left_collapsed = false;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::chat::publish_model(self);
         #[cfg(not(target_arch = "wasm32"))]
         crate::chat::shortcut(self, &ctx);
         // A field that had the keyboard when the frame began keeps its keys from the shortcuts
@@ -504,6 +507,7 @@ impl FigApp {
                         LeftTab::Plugins => i18n::tr("Plugins"),
                         LeftTab::Agent => i18n::tr("Agent"),
                         LeftTab::Icons => i18n::tr("Icons"),
+                        LeftTab::Shapes => i18n::tr("More shapes"),
                     };
                     a11y::region(&mut self.ui.nav, ui, a11y::Region::Layers, egui::accesskit::Role::Pane, label);
                     self.above_toolbar(ui, bar, layers::left_panel)
