@@ -197,13 +197,7 @@ impl Session {
                     }
                     return Ok(());
                 }
-                let mut targets = Targets::gather(&doc, page, &ids);
-                // A copy dragged out with Alt snaps to the layers it came from too (they stay put).
-                if ev.alt
-                    && let Some(b) = targets.moving
-                {
-                    targets.add_box(b);
-                }
+                let targets = Targets::gather(&doc, page, &ids);
                 if let Err(e) = self.begin_interaction(if ev.alt { "Duplicate" } else { "Move" }) {
                     if deselect.is_some() {
                         self.set_selection(without_target());
@@ -252,13 +246,10 @@ impl Session {
         let mut g = std::mem::take(&mut self.tool.gesture);
         // Alt makes a move a copy whenever it goes down, before the drag or during it, and letting
         // go of it moves the original again; a copy snaps to the layers it came from too.
-        if let Gesture::Move { targets, duplicate, .. } = &mut g
+        if let Gesture::Move { duplicate, .. } = &mut g
             && *duplicate != ev.alt
         {
             *duplicate = ev.alt;
-            if let Some(b) = targets.moving {
-                if ev.alt { targets.add_box(b) } else { targets.remove_box(b) }
-            }
             if let Some(it) = self.ds_mut().ok().and_then(|ds| ds.interaction.as_mut()) {
                 it.label = if ev.alt { "Duplicate" } else { "Move" }.into();
             }
@@ -311,15 +302,16 @@ impl Session {
                     let doc = self.doc()?;
                     ids.iter().all(|i| doc.node(*i).is_some_and(crate::snap::always_on_pixels))
                 };
-                if boards || self.ds().map(|ds| ds.view.snap_pixel).unwrap_or(true) {
-                    // Keep the box's origin on whole pixels (a rotated parent frame's, inside one);
-                    // snapping to layers comes after, so it wins on the axes it snaps.
-                    d = targets.round_move(d);
-                }
+                // Keep the box's origin on whole pixels (a rotated parent frame's, inside one);
+                // snapping to layers wins on the axes it aligns, and rounds the rest itself.
+                let whole = boards || self.ds().map(|ds| ds.view.snap_pixel).unwrap_or(true);
                 if snap_on {
-                    let (c, g2) = targets.snap_move(d, SNAP_PX / ev.zoom.max(1e-6));
+                    let targets = targets.in_view_for_move(self.ds()?.view.page_rect(), *duplicate);
+                    let (c, g2) = targets.move_alignment(d, SNAP_PX / ev.zoom.max(1e-6), Some(whole));
                     d += c;
                     guides = g2;
+                } else if whole {
+                    d = targets.round_move(d);
                 }
                 if boards {
                     // Frames, sections and components stay on whole pixels even where a layer
@@ -472,8 +464,15 @@ impl Session {
                 self.tool.overlay.guides = if in_flow {
                     Vec::new()
                 } else if ev.alt {
+                    let view = self.ds()?.view.page_rect();
                     let doc = self.doc()?;
-                    doc.bounds_of(&placed).map(|b| crate::distance::neighbours(doc, page, &placed, b)).unwrap_or_default()
+                    doc.bounds_of(&placed)
+                        .map(|b| {
+                            let mut excluded = placed.clone();
+                            excluded.extend(targets.offscreen_originals(view));
+                            crate::distance::neighbours(doc, page, &excluded, b)
+                        })
+                        .unwrap_or_default()
                 } else {
                     guides
                 };
@@ -693,7 +692,7 @@ impl Session {
             p = Point::new(p.x.round(), p.y.round());
         }
         if let Some(t) = &targets {
-            let (dx, dy, g) = t.snap_point(p.x, p.y, SNAP_PX / ev.zoom.max(1e-6));
+            let (dx, dy, g) = self.visible_targets(t).snap_point(p.x, p.y, SNAP_PX / ev.zoom.max(1e-6));
             p.x += dx;
             p.y += dy;
             guides = g;
