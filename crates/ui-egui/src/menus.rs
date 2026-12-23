@@ -127,6 +127,7 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         }
         // Layers marked on their smart-selection rings duplicate in line, making room in the row.
         "edit.duplicate" if app.ui_context.clone().is_some_and(|ctx| crate::selection_spacing::duplicate_marked(app, &ctx)) => {}
+        "library.acceptUpdates" => crate::assets_panel::open_update_review(app),
         "file.open" => app.open_dialog(),
         // From the keyboard, a menu or the Actions palette, typing goes on in what was made.
         "board.nextSticky" | "board.mindMapAdd" | "board.mindMap" | "board.codeBlock" => {
@@ -245,6 +246,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "text.link" => app.ui.menu_input = Some(crate::dialogs::MenuInput::Link(String::new())),
         "vector.offset" => app.ui.menu_input = Some(crate::dialogs::MenuInput::Offset(0.0)),
         "vector.simplify" => {
+            if app.simplify_refused() {
+                return;
+            }
             let amount = crate::dialogs::SIMPLIFY_DEFAULT;
             app.ui.menu_input = Some(crate::dialogs::MenuInput::Simplify { amount, preview: amount });
         }
