@@ -1179,6 +1179,12 @@ one undo step and returns the ids it made:
   (`sticky` or a `board.shape` kind) makes that kind instead: a shape after a shape keeps its
   size, a shape after a sticky is a new shape's size (the app's picker on a "+" let go on empty
   board).
+- `board.sort {by: color|author|stamps, ids?}` → `{id}` moves two or more stickies on the current
+  board page into a new section to their right. Each colour, author or attached stamp count
+  (including zero) gets a labelled group; a colour is the one a sticky shows. Omit `ids` to sort
+  the selection (stamps and stickers on the selected stickies may be selected too; they go with
+  their stickies), or use **Sort** in the bar above the selected stickies. Given `ids` must all be
+  stickies. One undo restores their original positions.
 - `board.stack {ids?}` → `{id, count, stickies}`: the stickies and sticky stacks given (or
   selected) as one stack (`{type: stack, layout?: fan}`) where the first one is: a frame holding the
   stickies, bottom first, piled 6 units below and right of each other, with a badge counting them
@@ -1285,9 +1291,12 @@ one undo step and returns the ids it made:
 - `board.link {url, x?, y?, parent?}` → `{id, url}`: a link card (`link` with its `url`, one `http` or
   `https` address): a white card holding the address as its title and the site under it, 320 wide,
   centred in the view by default. One undo step.
-- `board.linkPreview {id?}` → `{id, title, site, picture}`: reads the card's page and shows the title,
-  site name and picture its head names (its sharing tags, else its `<title>`), the picture above the
-  title. Only the desktop app reads pages (10 seconds at most, 4 MB at most, no cookies); the browser
+- `board.linkPreview {id?}` → `{id, title, description, site, picture}`: reads the card's page and shows the title,
+  description, site name and picture its head names (its sharing tags, else its `<title>` and its
+  `description` meta tag), the picture above the title and the description as one line under it,
+  ending in an ellipsis when it is longer (`description` is `null` when the page has none). Run again
+  (Refresh preview in the bar over one card) it updates the card to what the page says now, and takes
+  the description line out when the page no longer has one. One undo step. Only the desktop app reads pages (10 seconds at most, 4 MB at most, no cookies); the browser
   build, scripts without the network and a server with automation roots refuse with a reason and leave the card as it was.
 - `board.openLink {id?}` → `{id, url}`: asks the app to open the card's page in the browser.
 - `board.shape {shape, x, y, width?, height?, text?, color?, parent?}` → `{id, text}`: a shape with centred,
@@ -3412,7 +3421,10 @@ ask for other permissions); `plugin.directory.publish {path | plugin, server}` a
 
 `component.playground {id?, properties? {name: value}, language?, path?, scale?}` tries a component
 with other variant, boolean, text (and instance-swap) property values on a copy and returns its
-properties with their values, its code and, with `path`, a PNG of it. The document doesn't change.
+properties with their values, its code and, with `path`, a PNG of it. A slot takes the id of a
+component or component set in the file to fill it with one instance of it (a set's default variant),
+or `null` (or `""`) to leave it empty; a slot left out shows the main's default content, and an id
+that isn't a component is refused. The document doesn't change.
 
 `style.bind {style, field, variable?}` binds a variable inside a shared style (no `variable`:
 unbinds): `fill` or `fills/<i>/color` and `fills/<i>/stops/<j>/color` on a paint style,
@@ -3540,7 +3552,18 @@ through the outlines of its layers.
   length; medium pressure, 0.5, draws the stroke weight, from a tenth of it to twice it); without
   pressure (a mouse) the stroke stays uniform. `pointer` takes `pressure` and, for drags,
   `pressureTo`. `tool.pencilBrush {preset?, …}` sets the brush new Pencil strokes get (`null`
-  clears it; no `preset` reads it). The desktop app reads pressure from pen input on Windows; in the
+  clears it; no `preset` reads it). A Cmd/Ctrl-click with the Pencil on a layer's stroke (`pointer`
+  with `cmd`) draws nothing and picks up its style instead: its weight (kept to the Pencil's 0.1 to
+  100 range), the colour of its top visible solid stroke paint (a stroke painted only with
+  gradients or images leaves the Pencil's colour as it is) and its brush (none for a plain stroke)
+  become the Pencil's (`tool.ink` and `tool.pencilBrush` read them back). It takes the stroke the
+  canvas shows on top where it is painted (only the sides a border has, a boolean group's around
+  its result, a frame's border over its layers, nothing a mask or a clipping frame's outline leaves
+  out): a click inside a filled shape away from its border, or on a stroke the canvas doesn't show
+  there (under an opaque fill, gradient or image, behind a mask, with no opacity), draws as usual.
+  Whether a stroke shows is the renderer's answer: the canvas around the pointer (only the focused
+  layer in the focus view) changes when the stroke's colours change or it is taken away. A mask
+  that isn't shown never gives its stroke. The desktop app reads pressure from pen input on Windows; in the
   browser from stylus touch events that report a force; macOS and Linux tablets report none.
 
 ### Selection colors
