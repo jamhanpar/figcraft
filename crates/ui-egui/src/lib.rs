@@ -29,6 +29,7 @@ pub mod control;
 mod control_async;
 mod design_paste;
 pub mod dialogs;
+pub mod document_store;
 pub mod framework;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod generate_vector;
@@ -77,6 +78,8 @@ mod board_mention_ui_tests;
 mod board_mind_layout_ui_tests;
 #[cfg(test)]
 mod board_mind_outline_ui_tests;
+#[cfg(test)]
+mod board_own_templates_ui_tests;
 #[cfg(test)]
 mod board_picker_tests;
 #[cfg(test)]
